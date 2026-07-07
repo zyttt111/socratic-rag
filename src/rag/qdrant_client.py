@@ -12,6 +12,7 @@
 """
 
 import os
+import uuid
 from typing import Any
 
 from loguru import logger
@@ -31,6 +32,12 @@ def get_qdrant_client() -> QdrantClient:
         return QdrantClient(path=path)
     logger.info(f"Qdrant remote mode: {settings.qdrant_host}:{settings.qdrant_port}")
     return QdrantClient(host=settings.qdrant_host, port=settings.qdrant_port)
+
+
+def _point_id(file_stem: str, idx: int) -> str:
+    """生成符合 UUID 格式的 point ID（Qdrant local 模式要求 UUID）。"""
+    namespace = uuid.NAMESPACE_DNS
+    return str(uuid.uuid5(namespace, f"{file_stem}-{idx:06d}"))
 
 
 def ensure_collection(
@@ -102,10 +109,11 @@ def upsert_chunks(
     collection_name = collection_name or settings.qdrant_collection
 
     points = []
-    for chunk in chunks:
+    for i, chunk in enumerate(chunks):
+        chunk_id = chunk.get("id", _point_id(chunk.get("metadata", {}).get("book", "doc"), i))
         points.append(
             models.PointStruct(
-                id=chunk["id"],
+                id=chunk_id,
                 vector=chunk["embedding"],
                 payload={
                     "text": chunk["text"],
@@ -167,19 +175,19 @@ def search(
                 )
         search_filter = models.Filter(must=must)
 
-    results = client.search(
+    results = client.query_points(
         collection_name=collection_name,
-        query_vector=query_vector,
+        query=query_vector,
         limit=top_k,
         query_filter=search_filter,
         with_payload=True,
-    )
+    ).points
 
     return [
         {
-            "text": hit.payload.get("text", ""),
-            "metadata": {k: v for k, v in hit.payload.items() if k != "text"},
-            "score": hit.score,
+            "text": p.payload.get("text", ""),
+            "metadata": {k: v for k, v in p.payload.items() if k != "text"},
+            "score": p.score,
         }
-        for hit in results
+        for p in results
     ]

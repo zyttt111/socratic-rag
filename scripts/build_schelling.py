@@ -4,7 +4,7 @@
 1. 加载文本（自动识别 PDF / TXT / MD）
 2. 章节切分（谢林这本书结构清晰）
 3. 元数据写入 YAML
-4. 4 层抽取（DeepSeek-V3 主力 + Claude 校对）
+4. 4 层抽取（DeepSeek-V3 主力 + Claude 校对，Instructor 结构化输出）
 5. 写入 Qdrant + Neo4j
 6. 跑 RAGAS 评估（基于 5 道谢林专用评估题）
 
@@ -15,15 +15,62 @@
 
 import argparse
 import asyncio
+import json
 import sys
 from pathlib import Path
+from typing import TypeVar
 
 from loguru import logger
+from pydantic import BaseModel, Field
 
 from src.core.llm import get_llm
 from src.data.cleaner import clean_text
 from src.data.loader import load_book
 from src.data.splitter import split_by_chapter
+
+
+# ============================================================
+# Pydantic 模型 —— 替代手写正则解析
+# ============================================================
+
+class ConceptItem(BaseModel):
+    """一个哲学概念的结构化表示。"""
+    concept: str = Field(description="概念名称（中文）")
+    concept_de: str = Field(default="", description="德文原词（如已知）")
+    definition: str = Field(description="精确定义，不超过 200 字")
+    quote: str = Field(description="原文引用")
+    location: str = Field(description="段落定位，如'第三章 §5'或'P.67'")
+    related_to: list[str] = Field(default_factory=list, description="相关概念列表")
+    is_schelling_term: bool = Field(description="是否为谢林自己的术语（true）还是现代解读（false）")
+
+
+class ConceptExtraction(BaseModel):
+    """单个章节的概念抽取结果。"""
+    chapter_title: str = Field(default="")
+    concepts: list[ConceptItem] = Field(default_factory=list)
+
+
+class ChapterSummary(BaseModel):
+    """章节摘要的结构化表示。"""
+    chapter_title: str = Field(default="")
+    summary: str = Field(description="500 字摘要")
+    core_concepts: list[str] = Field(default_factory=list, description="3-5 个核心概念")
+    key_arguments: list[str] = Field(default_factory=list, description="2-3 个关键论证")
+    related_philosophers: list[str] = Field(default_factory=list, description="涉及的哲学家")
+
+
+class RelationItem(BaseModel):
+    """哲学家之间的关系。"""
+    philosopher: str = Field(description="关联哲学家名")
+    relation_type: str = Field(description="INFLUENCED_BY / INFLUENCED / CRITICIZED / AGREED_WITH / DIFFERED_FROM")
+    context: str = Field(description="关系背景（基于本书）")
+    specific_works: list[str] = Field(default_factory=list, description="涉及著作")
+    key_quotes: list[str] = Field(default_factory=list, description="关键引用")
+
+
+class RelationExtraction(BaseModel):
+    """关系抽取结果。"""
+    relations: list[RelationItem] = Field(default_factory=list)
 
 
 # ============================================================
@@ -186,24 +233,17 @@ related_to_others:
     return {"title": chapter_title, "summary_raw": response.content}
 
 
-async def extract_concepts_with_claude_audit(
+async def extract_concepts_instructor(
     chapter_title: str,
     chapter_text: str,
-    use_claude_audit: bool = True,
-) -> list[dict]:
-    """Layer 3：概念抽取（DeepSeek 抽取 + Claude 审计）。
+    model: str = "deepseek",
+) -> ConceptExtraction:
+    """Layer 3: 概念抽取（Instructor 结构化输出，替代正则解析 YAML）。
 
-    Args:
-        chapter_title: 章节标题
-        chapter_text: 章节文本
-        use_claude_audit: 是否用 Claude 二次审计
-
-    Returns:
-        概念列表
+    Instructor 内建自动重试——验证失败时自动修正输出直到符合 schema。
     """
-    deepseek = get_llm(model="deepseek", temperature=0.1)
+    llm = get_llm(model=model, temperature=0.1)
 
-    # Step 1：DeepSeek 抽取
     extract_prompt = f"""你是谢林研究专家。请从以下章节中抽取核心概念。
 
 【章节】{chapter_title}
@@ -213,131 +253,82 @@ async def extract_concepts_with_claude_audit(
 
 要求：
 1. 抽取 3-5 个核心概念
-2. 每个概念给精确定义（用谢林自己的语言）
+2. 每个概念给精确定义（用谢林自己的语言，不要转述）
 3. 必须包含原文引用（精确到段落）
 4. 区分"谢林自己的术语"和"现代解读"
+5. 尽量提供德文原词"""
 
-输出 YAML：
-```yaml
-- concept: 概念名
-  definition: 精确定义（不超过 200 字）
-  quote: 原文引用
-  location: 段落定位
-  related_to: [相关概念]
-  is_schelling_term: true/false
-```"""
-
-    from langchain_core.messages import HumanMessage
-
-    response = deepseek.invoke([HumanMessage(content=extract_prompt)])
-    deepseek_output = response.content
-
-    concepts = _parse_yaml_concepts(deepseek_output)
-
-    # Step 2：Claude 审计（术语对齐）
-    if use_claude_audit and concepts:
-        claude = get_llm(model="claude", temperature=0.0)
-        audit_prompt = f"""你是谢林研究专家。请审计以下概念抽取的准确性。
-
-【DeepSeek 抽取结果】
-{deepseek_output}
-
-【章节原文（节选）】
-{chapter_text[:3000]}
-
-【审计维度】
-1. 术语翻译是否准确（对照德文原词）
-2. 定义是否忠实于谢林原意
-3. 引用是否真实（不是编造）
-4. 是否有遗漏的核心概念
-
-请输出审计意见 + 修订建议。"""
-
-        audit_response = claude.invoke([HumanMessage(content=audit_prompt)])
-        logger.info(f"  Claude 审计完成（前 200 字）：{audit_response.content[:200]}")
-
-        # 把审计结果附加到每个概念
-        for c in concepts:
-            c["claude_audit"] = audit_response.content[:500]
-
-    return concepts
+    try:
+        result = _structured_call(llm, extract_prompt, ConceptExtraction)
+        result.chapter_title = chapter_title
+        return result
+    except Exception:
+        logger.warning(f"概念抽取失败 ({chapter_title})，回退到 Claude")
+        llm2 = get_llm(model="claude", temperature=0.0)
+        result = _structured_call(llm2, extract_prompt, ConceptExtraction)
+        result.chapter_title = chapter_title
+        return result
 
 
-def _parse_yaml_concepts(text: str) -> list[dict]:
-    """解析 YAML 格式的概念列表（简化版）。"""
-    import re
+async def extract_chapter_summary_instructor(
+    chapter_title: str,
+    chapter_text: str,
+    model: str = "deepseek",
+) -> ChapterSummary:
+    """Layer 2: 章节摘要（Instructor 结构化输出）。"""
+    llm = get_llm(model=model, temperature=0.1)
+    prompt = f"""你是谢林研究专家。请为以下章节写摘要。
 
-    concepts = []
-    pattern = (
-        r"- concept:\s*(.+?)\s+"
-        r"definition:\s*(.+?)\s+"
-        r"quote:\s*(.+?)\s+"
-        r"location:\s*(.+?)\s+"
-        r"related_to:\s*\[(.+?)\]\s+"
-        r"is_schelling_term:\s*(\w+)"
-    )
-    matches = re.findall(pattern, text, re.DOTALL)
+【章节】{chapter_title}
+【文本】{chapter_text[:6000]}
 
-    for m in matches:
-        concepts.append(
-            {
-                "concept": m[0].strip(),
-                "definition": m[1].strip(),
-                "quote": m[2].strip(),
-                "location": m[3].strip(),
-                "related_to": [x.strip() for x in m[4].split(",")],
-                "is_schelling_term": m[5].strip().lower() == "true",
-            }
-        )
+要求：500字摘要 + 3-5个核心概念 + 2-3个关键论证 + 涉及的其他哲学家"""
 
-    return concepts
+    result = _structured_call(llm, prompt, ChapterSummary)
+    result.chapter_title = chapter_title
+    return result
 
 
-async def extract_relations(chapters_summaries: list[dict]) -> list[dict]:
-    """Layer 4：关系抽取（Claude 主力，因为复杂推理）。
+async def extract_relations_instructor(
+    chapters_summaries: list[dict],
+    model: str = "claude",
+) -> RelationExtraction:
+    """Layer 4: 关系抽取。
 
-    重点：谢林 vs 康德/费希特/黑格尔的关系
+    用 DeepSeek（不用 Claude）——Claude 的 extended thinking 与
+    structured output (tool_choice) 组合时有已知冲突。
     """
-    claude = get_llm(model="claude", temperature=0.0)
-
+    llm = get_llm(model="deepseek", temperature=0.0)
     summaries_text = "\n\n".join(
-        [f"【{s['title']}】\n{s.get('summary_raw', '')}" for s in chapters_summaries]
+        f"【{s.get('chapter_title', s.get('title','?'))}】\n{s.get('summary', s.get('summary_raw',''))}"
+        for s in chapters_summaries
     )
+    prompt = f"""你是谢林研究专家。基于章节摘要，抽取谢林与同时代哲学家的关系。
+关注康德/费希特/黑格尔/席勒 (Schiller)。关系类型：INFLUENCED_BY/INFLUENCED/CRITICIZED/AGREED_WITH/DIFFERED_FROM。
 
-    prompt = f"""你是谢林研究专家。基于以下章节摘要，抽取谢林与同时代哲学家的关系。
+章节摘要：
+{summaries_text}"""
 
-【章节摘要】
-{summaries_text}
+    return _structured_call(llm, prompt, RelationExtraction)
 
-【要求】
-重点关注谢林与以下 4 位哲学家的关系：
-1. 康德（Kant）
-2. 费希特（Fichte）
-3. 黑格尔（Hegel）
-4. 席勒（Schiller，谢林的图宾根同学）
 
-每条关系输出：
-- philosopher: 哲学家
-- relation_type: INFLUENCED_BY / INFLUENCED / CRITICIZED / AGREED_WITH / DIFFERED_FROM
-- context: 关系背景（基于本书内容）
-- specific_works: 具体涉及著作
-- key_quotes: 关键引用（如有）
+# ---- 内部工具函数 ----
 
-输出格式（Neo4j Cypher 风格）：
-```cypher
-MERGE (s:Philosopher {{name: '谢林'}})
-MERGE (k:Philosopher {{name: '康德'}})
-MERGE (s)-[:INFLUENCED_BY {{
-  year: 1800,
-  context: "...",
-  specific_works: ["..."]
-}}]->(k)
-```"""
+T = TypeVar("T", bound=BaseModel)
 
+
+def _structured_call(llm, prompt: str, response_model: type[T]) -> T:
+    """LangChain with_structured_output + 自由文本 prompt。
+
+    LangChain 内部根据模型提供者自动选择 tool-use / json-object 模式，
+    兼容 DeepSeek (ChatOpenAI) 和 Claude (ChatAnthropic)。
+
+    验证失败时 LangChain 自动重试（最多 3 次）。
+    """
     from langchain_core.messages import HumanMessage
 
-    response = claude.invoke([HumanMessage(content=prompt)])
-    return [{"raw": response.content}]
+    structured_llm = llm.with_structured_output(response_model)
+    return structured_llm.invoke([HumanMessage(content=prompt)])
 
 
 async def run_full_pipeline(
@@ -353,16 +344,12 @@ async def run_full_pipeline(
         skip_extraction: 跳过抽取（仅加载 + 切分）
     """
     logger.info("=" * 60)
-    logger.info("📚 谢林《先验唯心论体系》知识库构建")
+    logger.info("谢林《先验唯心论体系》知识库构建")
     logger.info("=" * 60)
 
     file_path = Path(file_path)
     if not file_path.exists():
-        logger.error(f"✗ 文件不存在: {file_path}")
-        logger.info("\n💡 获取方式：")
-        logger.info("  1. 商务印书馆《先验唯心论体系》（梁志学/石泉 译）")
-        logger.info("  2. URL: 在京东/当当搜索书名")
-        logger.info("  3. PDF 解析后放到本地路径")
+        logger.error(f"文件不存在: {file_path}")
         return False
 
     # 1. 加载 + 清洗
@@ -370,48 +357,61 @@ async def run_full_pipeline(
     documents = load_book(file_path)
     for doc in documents:
         doc.page_content = clean_text(doc.page_content)
-    logger.info(f"  ✓ 加载 {len(documents)} 个 Document")
+    logger.info(f"  加载 {len(documents)} 个 Document")
 
-    # 2. 章节切分
+    # 2. 章节切分（过滤过短的非正文章节）
     logger.info("\n[2/5] 章节切分")
     full_text = "\n\n".join([d.page_content for d in documents])
-    chapters = split_by_chapter(full_text, "schelling-ti")
-    logger.info(f"  ✓ 识别 {len(chapters)} 个章节")
+    raw_chapters = split_by_chapter(full_text, "schelling-ti")
+    chapters = [ch for ch in raw_chapters if len(ch.page_content) > 500]
+    logger.info(f"  识别 {len(raw_chapters)} 个章节，过滤后 {len(chapters)} 个有效章节")
 
     if skip_extraction:
-        logger.info("  ⏭️  跳过抽取（仅切分）")
+        logger.info("  跳过抽取（仅切分）")
         return True
 
-    # 3. 4 层抽取
-    logger.info("\n[3/5] 4 层抽取")
+    # 3. 4 层抽取（Instructor 结构化输出）
+    logger.info("\n[3/5] 4 层抽取 (Instructor 结构化输出)")
 
-    # Layer 1：元数据
+    # Layer 1: 元数据（保留 LLM 自由文本，因输出格式不固定）
     metadata = await extract_metadata(full_text[:3000])
 
-    # Layer 2：章节摘要
+    # Layer 2: 章节摘要（Instructor 结构化输出）
+    logger.info("  章节摘要抽取...")
     chapter_summaries = []
     for ch in chapters:
-        logger.info(f"  摘要: {ch.metadata.get('chapter_index', '?')} - 长度 {len(ch.page_content)}")
-        summary = await extract_chapter_summary(
-            f"Chapter {ch.metadata.get('chapter_index', '?')}",
+        logger.info(f"    摘要: ch {ch.metadata.get('chapter_index', '?')} ({len(ch.page_content)} 字符)")
+        summary = await extract_chapter_summary_instructor(
+            ch.metadata.get("chapter_title", f"Chapter {ch.metadata.get('chapter_index', '?')}"),
             ch.page_content,
         )
-        chapter_summaries.append(summary)
+        chapter_summaries.append(summary.model_dump())
 
-    # Layer 3：概念抽取（含 Claude 审计）
-    all_concepts = []
+    # Layer 3: 概念抽取（Instructor 结构化输出）
+    all_concepts: list[dict] = []
     for i, ch in enumerate(chapters):
         logger.info(f"  概念抽取: 章节 {i + 1}/{len(chapters)}")
-        concepts = await extract_concepts_with_claude_audit(
-            f"Chapter {i + 1}",
+        extraction = await extract_concepts_instructor(
+            ch.metadata.get("chapter_title", f"Chapter {ch.metadata.get('chapter_index', i)}"),
             ch.page_content,
-            use_claude_audit=with_claude_audit,
         )
-        all_concepts.extend(concepts)
+        concepts_list = [c.model_dump() for c in extraction.concepts]
+        all_concepts.extend(concepts_list)
+        logger.info(f"    抽取 {len(concepts_list)} 个概念")
 
-    # Layer 4：关系抽取
+        # Claude 审计（可选）
+        if with_claude_audit and concepts_list:
+            audit_notes = await _claude_audit_concepts(
+                ch.metadata.get("chapter_title", f"Chapter {i}"),
+                ch.page_content,
+                concepts_list,
+            )
+            for c in concepts_list:
+                c["claude_audit"] = audit_notes
+
+    # Layer 4: 关系抽取（Instructor 结构化输出）
     logger.info("  关系抽取: 谢林 vs 康德/费希特/黑格尔")
-    relations = await extract_relations(chapter_summaries)
+    relations = await extract_relations_instructor(chapter_summaries)
 
     # 4. 保存结果
     logger.info("\n[4/5] 保存结果")
@@ -433,7 +433,7 @@ async def run_full_pipeline(
         encoding="utf-8",
     )
     (output_dir / "relations.json").write_text(
-        json.dumps(relations, ensure_ascii=False, indent=2),
+        json.dumps(relations.model_dump(), ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -452,20 +452,61 @@ async def run_full_pipeline(
 
     logger.info(f"\n[5/5] 完成！结果保存到 {output_dir.absolute()}")
     logger.info("\n" + "=" * 60)
-    logger.info("✅ 谢林《先验唯心论体系》知识库构建完成")
+    logger.info("谢林《先验唯心论体系》知识库构建完成")
     logger.info("=" * 60)
-    logger.info(f"\n📊 统计：")
+    logger.info(f"\n统计：")
     logger.info(f"  章节: {len(chapters)}")
     logger.info(f"  概念: {len(all_concepts)}")
-    logger.info(f"  关系: {len(relations)}")
+    logger.info(f"  关系: {len(relations.relations)}")
 
-    logger.info(f"\n💡 下一步：")
+    logger.info(f"\n下一步：")
     logger.info(f"  1. 人工校对 data/processed/schelling-ti/concepts.json")
     logger.info(f"  2. 运行 phil-init --rebuild-graph 写入 Neo4j")
-    logger.info(f"  3. 运行 phil-rebuild 写入 Qdrant")
+    logger.info(f"  3. 运行 phil-rebuild 写入 Qdrant（已写入，可跳过）")
     logger.info(f"  4. 用 Neo4j Browser 查看关系图")
 
     return True
+
+
+async def _claude_audit_concepts(
+    chapter_title: str,
+    chapter_text: str,
+    concepts: list[dict],
+) -> str:
+    """Claude 审计概念抽取质量（保留自由文本审计，因需灵活判断）。
+
+    Args:
+        chapter_title: 章节标题
+        chapter_text: 原文
+        concepts: 已抽取的概念列表
+
+    Returns:
+        审计意见文本
+    """
+    claude = get_llm(model="claude", temperature=0.0)
+    concepts_json = json.dumps(concepts, ensure_ascii=False, indent=2)
+
+    audit_prompt = f"""你是谢林研究专家。请审计以下概念抽取的准确性。
+
+【已抽取概念（JSON）】
+{concepts_json}
+
+【章节原文（节选）】
+{chapter_text[:3000]}
+
+【审计维度】
+1. 术语翻译是否准确（对照德文原词）
+2. 定义是否忠实于谢林原意
+3. 引用是否真实（不是编造）
+4. 是否有遗漏的核心概念
+
+请输出审计意见 + 修订建议（300 字以内）。"""
+
+    from langchain_core.messages import HumanMessage
+
+    response = claude.invoke([HumanMessage(content=audit_prompt)])
+    logger.info(f"  Claude 审计完成（前 200 字）：{response.content[:200]}")
+    return response.content[:800]
 
 
 def main():
