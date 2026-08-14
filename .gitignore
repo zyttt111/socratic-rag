@@ -53,9 +53,18 @@ data/processed/*.npz
 
 # 数据库
 qdrant_storage/
+data/qdrant_local/
 neo4j_data/
 neo4j_logs/
 redis_data/
+
+# 个人学习记忆（SQLite，含阅读历史与偏好）
+data/memory.db
+data/memory.db-*
+
+# 切分/抽取缓存（LLM 审计含思考痕迹）
+data/processed/
+data/processed/**/*
 
 # =====================
 # 模型权重（大文件）
