@@ -157,20 +157,27 @@ philosophy-agent-python/
 
 ---
 
-## 🎯 12 个差异化亮点
+## 🎯 差异化亮点
+
+> 图例：✅ 已实现并可演示 ｜ 🚧 开发中，排期见 [ROADMAP](docs/ROADMAP.md)
+
+**已实现**
 
 1. ✅ **学术引证** — 每个论点引用原文，定位到段落
 2. ✅ **苏格拉底反问** — 5 步反问法，不给答案只追问
 3. ✅ **Neo4j 知识图谱** — 概念-哲学家-著作三元组
-4. ✅ **Multi-Agent 辩论** — 5 位哲学家同台辩论
-5. ✅ **个人学习记忆** — 记录你的阅读历史和偏好
-6. ✅ **主动阅读计划** — 根据你的进度推荐下一步
-7. ✅ **角色扮演** — 让苏格拉底教你 vs 让康德教你
-8. ✅ **RAGAS 评估** — 自动评估答案质量
-9. ✅ **中英德三语** — 输出多语言
-10. ✅ **思想实验模拟** — 电车难题、洞穴寓言、庄周梦蝶
-11. ✅ **跨文化对比** — 海德格尔 vs 庄子
-12. ✅ **多格式输出** — Markdown / Anki 卡片 / Mermaid 思维导图
+4. ✅ **个人学习记忆** — 记录你的阅读历史和偏好
+5. ✅ **主动阅读计划** — 根据你的进度推荐下一步
+6. ✅ **RAGAS 评估** — 自动评估答案质量（报告产出中）
+7. ✅ **中英双语 Prompt** — 全部模板双语维护
+
+**开发中**
+
+8. 🚧 **Multi-Agent 辩论** — 5 位哲学家同台辩论
+9. 🚧 **角色扮演** — 让苏格拉底教你 vs 让康德教你（persona YAML 就绪，运行时开发中）
+10. 🚧 **思想实验模拟** — 电车难题、洞穴寓言、庄周梦蝶
+11. 🚧 **跨文化对比** — 海德格尔 vs 庄子，康德 vs 王阳明
+12. 🚧 **多格式输出** — Markdown / Anki 卡片 / Mermaid 思维导图
 
 ---
 
@@ -192,13 +199,9 @@ philosophy-agent-python/
 
 ## 📖 文档导航
 
-- [哲学 RAG 数据策略](docs/data-strategy.md)
-- [评估体系](docs/evaluation-strategy.md)
-- [知识抽取架构](docs/knowledge-extraction-architecture.md)
-- [抽取工具与成本](docs/extraction-tooling-cost.md)
-- [知识库形态与 Git](docs/knowledge-base-form-and-git.md)
-- [上传即用与哲学 UX](docs/upload-and-philosophy-ux.md)
-- [完整 6 周计划](../sessions/mvs_137f1fb402304ae0abf96aee7400e01d/workspace/philosophy-agent-plan/philosophy-agent-python-plan.md)
+- [架构文档](docs/architecture.md)
+- [企业级改造全景](docs/TODO.md)
+- [面试导向开发路线图](docs/ROADMAP.md)
 
 ---
 
@@ -213,7 +216,7 @@ philosophy-agent-python/
 | W5 | Neo4j + RAGAS | 图谱可视化 + 评估 |
 | W6 | 前端 + 博客 | Streamlit + 3 篇博客 |
 
-详见 [完整计划](docs/)。
+详见 [面试导向开发路线图](docs/ROADMAP.md)。
 
 ---
 
