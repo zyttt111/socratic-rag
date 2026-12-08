@@ -37,3 +37,6 @@ logs/
 .idea/
 .vscode/
 *.swp
+
+# TypeScript 增量构建缓存
+frontend/tsconfig.tsbuildinfo
