@@ -1,211 +1,86 @@
-# CLAUDE.md — Philosophy Agent 协作手册
+# CLAUDE.md — philosophy-reader 协作手册
 
-> 给 Claude（Code / Cowork）的项目级规约。每次会话自动加载，请勿要求用户复述。
+> 给 Claude 的项目级规约。基线是根目录 `DEVELOPMENT_SPEC.md`；两者冲突时以 spec 的数据不变量与验收标准为准。
 
 ## 1. 项目定位
 
-哲学学习 RAG + Agent：**陪读哲学，不替读哲学**。
+本地优先、单用户的哲学原著精读 Agent。
 
-- 5 位核心哲学家：苏格拉底 / 柏拉图 / 康德 / 黑格尔 / 尼采 / 海德格尔 / 庄子（谢林为扩展）
-- 苏格拉底反问（不给答案，只追问）+ 哲学家辩论 + 知识图谱
-- **反幻觉原则**：每个论点必须引用原文出处，标注到段落
+- 用户导入 EPUB / 非 DRM MOBI，系统建立保留章节、段落、注释与文本坐标的本地书库；
+- 从阅读器当前段落提问，Agent 通过受控工具取证据，回答中的直接引文只能由后端按 `span_id` 截取；
+- 三种教学模式：`locate` / `close_read` / `socratic`；
+- 记忆走「提案 → 用户确认 → 可撤销」，未确认内容不作为已验证事实召回。
 
-## 2. 启动顺序（严格遵守）
+**明确不做**（spec 3.3）：PDF/OCR、Multi-Agent 辩论、MCP、多用户、云端同步、大型知识图谱、页码推断。
+
+## 2. 启动顺序
 
 ```bash
-docker-compose up -d       # Qdrant + Neo4j + Redis
-cp .env.example .env       # 填 DEEPSEEK_API_KEY 与 ANTHROPIC_API_KEY
-uv sync
-uv run phil-download       # 下载 10 本原著
-uv run phil-rebuild        # 构建 Qdrant 索引 + Neo4j 图谱
-uv run phil-ui             # Streamlit → http://localhost:8501
+cp .env.example .env          # 至少配置 MODEL_* 才有 LLM 能力，其余能力缺失只降级
+uv sync --extra dev
+uv run alembic upgrade head
+uv run python scripts/dev.py  # http://127.0.0.1:8000
 ```
 
-不按顺序跑会导致 Qdrant / Neo4j 报连接错。
+前端开发：`cd frontend && npm install && npm run dev`（Vite 5173，代理 `/api` 到 8000）。
+本地演示：`cd frontend && npm run build`，之后 FastAPI 直接托管 `frontend/dist`。
 
 ## 3. 架构速查
 
-| 层 | 入口 |
-|---|---|
-| UI | `ui/app.py` (Streamlit，5 Tab) |
-| API | `src/api/main.py` (FastAPI，port 8000) |
-| RAG | `src/rag/` (BM25 + Qdrant + RRF 融合) |
-| Agent | `src/agents/` (LangGraph 工作流) |
-| 图谱 | `src/graph/` (Neo4j) |
-| 配置 | `src/core/settings.py` (Pydantic Settings 单例) |
-
-**5 个 CLI 入口**（在 `pyproject.toml`）：
-- `phil-init` → `scripts/init_db.py`（初始化数据库 + `--rebuild-graph` 重建图谱）
-- `phil-download` → `scripts/download_data.py`
-- `phil-rebuild` → `scripts/rebuild_index.py`
-- `phil-eval` → `scripts/run_eval.py`
-- `phil-ui` → `ui/app.py`
-
-## 4. LLM 调用规范（强制）
-
-**所有 LLM 调用必须经工厂函数**，禁止直接 import。
-
-```python
-from src.core.llm import get_llm
-
-llm = get_llm(model="deepseek", temperature=0.1)  # 默认
-llm = get_llm(model="claude",  temperature=0.3)  # 苏格拉底/审计专用
-```
-
-- **苏格拉底反问 / 概念审计 / 关系抽取** → `claude`
-- **学术问答 / 辩论发言 / 元数据抽取** → `deepseek`
-- 流式调用：`stream_llm()`；token 计数：`count_tokens()`
-- Embedding：`get_embeddings()`（单例缓存，bge-large-zh-v1.5）
-- Rerank：`get_reranker()`（可选，bge-reranker-large）
-
-## 5. Prompt 与引证规范
-
-### Prompt 文件位置
-
-`src/prompts/*.yaml`（含 `src/prompts/personas/*.yaml`）
-
-### 双语结构（强制）
-
-```yaml
-zh:
-  system: |
-    ...
-  user: |
-    ...{question}...{context}...
-en:
-  system: |
-    ...
-  user: |
-    ...
-```
-
-加载：`from src.prompts.loader import load_prompt; load_prompt("name", language="zh")`
-回退顺序：`language` → `"zh"` → `_default_prompt()`
-
-### 占位符规范
-
-- `{question}` 用户问题
-- `{context}` 检索到的背景（已格式化，含 `[1][2][3]` 引证标签）
-- `{history}` 对话历史
-- **禁止用 f-string 硬编码**这些占位符
-
-### 引证格式（学术 QA 必备）
-
-答案中每个论点必须带标签 `[1][2][3]`，最终引用清单格式：
-
-```
-[1] 《理想国》柏拉图 第七卷 514a-517a 洞穴寓言
-[2] 《纯粹理性批判》康德 导言 §1-§7
-```
-
-标签映射的 `metadata` 字段：`book`、`philosopher`、`section` / `location`。
-
-## 6. YAML 数据 Schema
-
-图谱种子数据位置：`data/yaml/{philosophers,books,concepts}/*.yaml`
-图谱构建器：`src/graph/builder.py: build_graph_from_yaml()`
-
-### 哲学家（必填字段）
-
-```yaml
-<id>:
-  zh:
-    name:        # 中文名（Neo4j 节点 ID 必须与 books.yaml 的 philosopher 字段一致）
-    name_en:
-    era:         # 年份区间，公元前用负数
-    school:
-    language:
-    nationality:
-    style: |      # 多行字符串
-    core_position: |
-    key_concepts: [..]
-    major_works: [..]
-    influences:    [..]  # 留空也要写 []
-    influenced_by: [..]
-    influenced:    [..]
-    famous_quotes: [..]
-  en:
-    name: ...
-```
-
-### 著作（必填字段）
-
-`title, title_en, philosopher, philosopher_en, year, year_zh, translator, publisher, language, school, era, sep_entry, core_concepts[], chapters[]`
-
-### 概念（必填字段）
-
-`name, name_en, definition, school, related_philosophers[], related_concepts[], primary_source, sep_entry`
-
-### 评估题（必填字段）
-
-`id, question, philosopher, must_cite[], standard_answer, common_errors[]`
-
-**警告**：修改 books.yaml 的 `philosopher` 中文名时，必须同步修改 philosophers.yaml 的 `zh.name`，否则 Neo4j `MERGE` 创建孤儿节点。
-
-## 7. Anti-Patterns（4 条最高频错误）
-
-| 错误 | 后果 | 正确做法 |
+| 层 | 位置 | 说明 |
 |---|---|---|
-| ❌ 在 `src/agents/{debate,philosophers,graph,tools}/` 空目录里自行猜测实现 | 与已有 Agent 风格不一致 | 先读 `src/agents/socrates.py`，复用 `RAGChain` |
-| ❌ 直接 `from langchain_anthropic import ChatAnthropic` | 绕过 settings、绕过 retry 装饰器 | 必须走 `get_llm(model="...")` |
-| ❌ 改 Prompt 只改 zh 或 en 一个语种 | 切换语言时报错 | 双语同步；占位符保持一致 |
-| ❌ 切分 chunk 时不写入 `metadata.book / section` | 学术引证就废了 | `split_text()` 后立即补 `metadata` |
+| API | `app/main.py`、`app/api/` | FastAPI，前缀 `/api/v1`，统一错误信封 |
+| 配置 | `app/config.py` | Pydantic Settings 单例；密钥不回显 |
+| 领域契约 | `app/domain/` | 枚举 + Pydantic 模型 + Span 坐标校验 |
+| 持久化 | `app/repository/` | SQLAlchemy 模型；`db.py` 引擎与 pragma |
+| 迁移 | `migrations/versions/` | Alembic；初始版本 `0001` |
+| 导入 | `app/importers/` | EPUB 解析、MOBI 转换、质量报告 |
+| 检索 | `app/retrieval/` | 精确 / 语义 / RRF 混合 / 邻段上下文 |
+| Harness | `app/harness/` | ModelGateway、ToolRuntime、有限 Agent Loop |
+| Workflow | `app/agent/` | LangGraph Study Graph、输出校验 |
+| 服务 | `app/services/` | 证据、引文渲染、教学策略、记忆状态机 |
+| 前端 | `frontend/` | React + TS + Vite；`domSelection.ts` 负责选区偏移 |
 
-## 8. 目录速查表
+## 4. 强制规则
 
-```
-CLAUDE.md                 ← 本文件（每次会话自动加载）
-pyproject.toml            ← 5 个 CLI 入口定义
-docker-compose.yml        ← Qdrant + Neo4j + Redis
-.env / .env.example       ← API Key（git 忽略）
+1. **所有直接引文只来自 Span**：LLM 只返回 `span_id`；`exact_text` 由 `app/domain/spans.py` 按坐标切片生成。坐标或哈希校验失败返回 `SPAN_INTEGRITY_ERROR`，禁止模型复述"补救"。
+2. **所有 LLM 结构化输出用 Pydantic 校验**（`StudyAnswer` / `Claim`），Claim 只能引用本次 EvidencePacket 内的 Span。
+3. **证据门禁是确定性代码**：无证据时返回 `insufficient_evidence`，不由模型自我宣称"足够"。
+4. **记忆写入只能是提案**：`memory_proposals` → 用户批准 → `memories(active)`；Pending/Rejected/Revoked 不进入召回。
+5. **不静默改契约**：修改工具返回结构、引用规则或数据库字段前，先更新 `DEVELOPMENT_SPEC.md`。
+6. **文案与文件不用 emoji**（用户明确要求除外）；中文回复，技术术语保留英文。
+7. **不主动 commit / push**，等用户明确要求。
 
-src/core/llm.py           ← LLM 工厂（必须用 get_llm）
-src/core/settings.py      ← 配置单例（必须用 settings / get_settings）
-src/prompts/loader.py     ← Prompt 加载器
-src/prompts/*.yaml        ← Prompt 模板（双语）
-src/prompts/personas/     ← 5 位哲学家 persona
+## 5. Prompt 与引证
 
-src/rag/rag_chain.py      ← RAG 主链（学术问答 + 引证）
-src/rag/hybrid_search.py  ← BM25 + 向量 + RRF 融合
-src/rag/qdrant_client.py  ← Qdrant 封装
+- Prompt 位于 `app/agent/prompts/`。P0 只维护 `zh`；新增语种必须同步占位符并补 schema 校验测试。
+- 占位符固定为 `{question}` / `{context}` / `{history}`，禁止 f-string 硬编码。
+- 引用清单格式：`[1] 《理想国》柏拉图 第七卷 514a-517a 洞穴寓言`；无 `printed_page` / `canonical_reference` 时留空，UI 显示"电子书内部位置"。
+- System Prompt 必须包含 spec 第 12.4 节的七条规则（证据限定、来源身份、Socratic 提示级别、记忆只能提案）。
 
-src/agents/socrates.py    ← 苏格拉底 Agent（参考实现）
-src/agents/recommender.py ← 学习推荐 Agent
-src/agents/memory.py      ← MemoryManager（SQLite）
+## 6. 中文精确检索
 
-src/graph/builder.py      ← YAML → Neo4j 图谱构建
-src/graph/client.py       ← Neo4j 驱动
+stdlib SQLite FTS5 的 `trigram` 无法匹配 2 字中文查询（已实测）。实现 `search_exact` 时：
+FTS5 正文使用 `unicode61`，另建 jieba 预分词影子列，写入与查询用同一分词器；Span 仍从原始 Block 文本切片。
 
-src/data/{loader,cleaner,splitter}.py  ← 数据处理
-src/evaluation/evaluator.py             ← RAGAS
+## 7. 数据不变量（必须有测试）
 
-scripts/init_db.py        ← phil-init
-scripts/rebuild_index.py  ← phil-rebuild
-scripts/download_data.py  ← phil-download
-scripts/run_eval.py       ← phil-eval
+- `0 <= span.start < span.end <= len(block.text)`
+- `sha256(block.text[span.start:span.end]) == span.quote_hash`
+- 任何 Span 可解析到唯一 Document 与 Block
+- 无来源时 `printed_page` / `canonical_reference` 保持 `null`
+- 删除向量索引后原文与证据仍可用
+- 未批准提案不进入已验证记忆召回
+- 同一文件 SHA-256 重复上传不生成第二份 Document
 
-data/yaml/philosophers/   ← 哲学家档案（git 提交）
-data/yaml/books/          ← 著作档案（git 提交）
-data/yaml/concepts/       ← 概念档案（git 提交）
-data/raw/                 ← 原著（运行时下载，git 忽略）
-data/processed/           ← 切分缓存（git 忽略）
-data/eval/                ← RAGAS 评估题（git 提交）
+## 8. 测试与评估
 
-docs/                     ← 架构 / 评估报告 / 博客草稿
-tests/                    ← pytest-asyncio 测试
-notebooks/                ← 学习笔记
-```
+- `uv run pytest -q` 必须离线可跑（不依赖真实模型与真实书库）。
+- 集成测试至少保留：Fixture EPUB → Import API → SQLite → TOC/Block API；Span → 引文精确匹配；Memory 提案 → 批准 → 新会话召回。
+- 评估：`evals/` 黄金问题集 ≥30 题，Direct LLM / Naive RAG / Full System 三组 Runner；未运行的指标写 `not_run`，禁止填预期数字。
 
-## 9. 评估与发布
+## 9. 协作约定
 
-- 评估工具：RAGAS（`src/evaluation/evaluator.py`），输出到 `docs/eval_reports/`
-- 4 指标阈值：**Context Precision ≥ 0.75**，**Faithfulness ≥ 0.85**
-- 新增功能后必须跑 `phil-rebuild`（增量）和 `phil-eval`
-
-## 10. 协作约定
-
-- 中文回复（用户偏好；技术术语保留英文）
-- 代码注释默认 1 行，**只解释 why，不解释 what**
-- 不要主动 commit / push，等用户明确要求
-- 不要 add emoji 到文件，除非用户明确要求
-- 改完代码后，简短说明"改了什么 + 下一步"，不写大段总结
+- 每个任务只做一个垂直切片；先列「将改的文件、契约变化、测试计划」，确认后写代码。
+- 完成后给出实际运行的命令与结果；未运行的明确写 `not_run`。
+- 旧实现已冻结在 tag `v0.1-legacy`，不要在旧架构（Qdrant/Neo4j/Streamlit/哲学家辩论）上继续开发。

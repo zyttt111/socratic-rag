@@ -2324,3 +2324,30 @@ AI 摘要和用户复述必须分字段、分 UI、分导出。
 - Calibre：<https://calibre-ebook.com/>
 - SQLite FTS5：<https://www.sqlite.org/fts5.html>
 - sqlite-vec：<https://github.com/asg017/sqlite-vec>
+
+---
+
+## 附录 A：实现决策记录（RFC，2026-12-08）
+
+> 下列内容不改变第 6 节核心数据契约，只记录 Day 0 实测后的落地取舍。实现以本附录为准；如与正文冲突，先更新正文。
+
+### A.1 中文精确检索
+
+- 实测：stdlib SQLite 3.53.1 的 FTS5 `trigram` 分词器无法匹配 2 字中文查询（`先验`、`唯心` 返回空），英文子串与带引号短语正常。
+- 决策：FTS5 正文列使用 `unicode61`；另建 jieba 预分词影子列，索引与查询共用同一分词器。Span 仍从原始 Block 文本按坐标切片，影子列只参与排名。
+- 验收：`search_exact` 对任意 ≥2 字中文查询可召回所在 Block，且返回 Span 的 `exact_text` 必须等于原文切片。
+
+### A.2 向量检索后端
+
+- 实测：`sqlite_vec` 未安装；单用户、块级规模（万级）下 numpy 暴力 cosine 足够。
+- 决策：第 2 周实现 `VectorIndex` Protocol 的 numpy adapter；`sqlite-vec` 作为可选后端，不得让 API 或工具层感知具体实现。
+- 验收：删除向量索引文件后，目录、正文、Span 与精确检索仍完整可用。
+
+### A.3 测试用书
+
+- 不使用谢林中译本 PDF 与商务译本（版权不可公开分发）。
+- 使用两个公共领域 Fixture：Gutenberg 英文 EPUB（含多级目录与脚注）+ 自建公共领域《庄子》中文 EPUB，覆盖 CJK 与目录/注释测试。
+
+### A.4 Prompt 语言
+
+- P0 只维护 `zh`；新增语种必须同时补齐占位符与结构化输出校验用例。不得出现某语种缺字段导致运行时 `KeyError`。

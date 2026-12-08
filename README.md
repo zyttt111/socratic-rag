@@ -1,252 +1,91 @@
-# Socratic RAG · Philosophy Learning Agent
+# philosophy-reader
 
-> **Socratic RAG** — Let AI read philosophy with you, the Socratic way
-> Questioning · Debate · Knowledge Graph · Cross-cultural Comparison
+> 本地优先的哲学原著精读 Agent：**陪读，不替读**。
+>
+> Canonical Book Store + 证据约束 Agent Loop + 经验证的学习记忆。开发基线见 [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md)。
 
-[![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/zyttt111/socratic-rag?style=social)](https://github.com/zyttt111/socratic-rag)
-[![RAGAS](https://img.shields.io/badge/RAGAS-eval-success)](docs/eval_reports/)
+![status](https://img.shields.io/badge/status-Gate%20A%20in%20progress-orange)
 
-> 🤖 "AI shouldn't read philosophy for you. It should read philosophy *with* you." — inspired by Socrates
+## 这个项目解决什么
 
----
+通用 AI 陪读哲学原著时有四类硬伤：编造"风格很像原文"的句子、不知道你读到哪一版哪一段、把原文/译者注/AI 解释混在一起、错误回答被写进长期记忆。本项目用程序而不是 Prompt 保证：
 
-## ✨ 项目特点
+- **直接引文只能来自书库文本坐标**。模型只返回 `span_id`，后端按 `Block[start:end]` 截取并校验 `sha256`，校验失败即拒答。
+- **定位到书 → 版本 → 章节 → 段落**。答案里的每条引文都能点击跳回并高亮原文。
+- **三种教学模式**：`locate`（概念在哪里定义）、`close_read`（连续句读前后文）、`socratic`（分级提示先问后答）。
+- **记忆需确认**。AI 只能提交提案，用户批准后才进入召回；可撤销、可导出，AI 摘要与你的复述始终分开。
 
-| 特性 | 说明 |
+明确不做：PDF/OCR、Multi-Agent 辩论、MCP、多用户、云端同步、页码推断（见 spec 3.3）。
+
+## 当前进度
+
+| 阶段 | 状态 |
 |---|---|
-| 🤖 **苏格拉底反问** | 不直接给答案，用 5 步反问法引导你思考 |
-| 💭 **哲学家辩论** | 5 位哲学家 Agent 同台辩论"自由"等议题 |
-| 🕸️ **知识图谱** | Neo4j 可视化概念-哲学家-著作关系 |
-| 📚 **学术引证** | 每个论点都引用原文，定位到段落 |
-| 🌍 **跨文化对比** | 海德格尔 vs 庄子，康德 vs 王阳明 |
-| 📖 **概念谱系** | 一个概念的"家谱"，从起源到当代 |
-| 🎓 **思想实验** | 电车难题、洞穴寓言、庄周梦蝶 |
+| Day 0 骨架：配置 / 错误信封 / 健康检查 / 首个迁移 / 前端选举区模块 | 已完成，22 后端测试 + 6 前端测试通过 |
+| Gate A 第 1 周：EPUB 解析、Import Job、TOC/Block API、阅读器 | 进行中 |
+| Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 未开始 |
+| Gate C 第 3 周：LangGraph 学习闭环、三种教学模式、记忆确认、MOBI | 未开始 |
+| Gate D 第 4 周：黄金问题集、基线对比、安全回归、演示 | 未开始 |
 
----
+评估报告在 `docs/eval_reports/`；**未实际运行的一律标 `not_run`，不填预期数字。**
 
-## 🚀 快速开始（5 分钟跑起来）
-
-### 前置依赖
-
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/)（包管理，比 pip 快 100 倍）
-- Docker（用于 Qdrant + Neo4j + Redis）
-
-### 安装
+## 快速开始
 
 ```bash
-# 1. 克隆仓库
-git clone git@github.com:zyttt111/socratic-rag.git
-cd socratic-rag
-
-# 2. 安装依赖（uv 自动创建虚拟环境）
-uv sync
-
-# 3. 配置 API key
-cp .env.example .env
-# 编辑 .env，填入 DEEPSEEK_API_KEY
-
-# 4. 启动依赖服务（Qdrant + Neo4j + Redis）
-docker-compose up -d
-
-# 5. 下载哲学原著（10 本经典，从公开源）
-uv run phil-download
-
-# 6. 一键构建知识库（Embedding + 概念抽取）
-uv run phil-rebuild
-# 耗时约 30-60 分钟
-
-# 7. 启动界面
-uv run phil-ui
-# 浏览器打开 http://localhost:8501
+cp .env.example .env            # 配置 MODEL_* 后才有 LLM 能力；密钥不会写入日志
+uv sync --extra dev
+uv run alembic upgrade head
+uv run python scripts/dev.py    # http://127.0.0.1:8000  → /docs 看 API
 ```
 
----
+前端开发模式：
 
-## 🏗️ 架构
-
-```
-┌──────────────────────────────────────────────────────────┐
-│  UI 层 (Streamlit)                                        │
-│  ├─ 📖 书房  🤔 苏格拉底  💭 辩论厅  🕸️ 图谱  📚 工具  │
-└─────────────────────────┬────────────────────────────────┘
-                          │
-┌─────────────────────────▼────────────────────────────────┐
-│  API 层 (FastAPI)                                         │
-│  ├─ /upload  /progress  /query  /debate  /graph         │
-└─────────────────────────┬────────────────────────────────┘
-                          │
-┌──────────────┬──────────▼──────────┬─────────────────────┐
-│  RAG 检索    │  Agent 推理           │  知识图谱            │
-│  ├─ BM25    │  ├─ 苏格拉底          │  ├─ 概念节点         │
-│  ├─ 向量    │  ├─ 辩论主持人         │  ├─ 哲学家节点       │
-│  └─ 图增强  │  └─ 学习路径推荐       │  └─ 关系三元组       │
-└──────────────┴──────────┬──────────┴─────────────────────┘
-                          │
-┌─────────────────────────▼────────────────────────────────┐
-│  数据层                                                    │
-│  ├─ Qdrant（向量库）  ├─ Neo4j（图谱）  ├─ SQLite（笔记）│
-└──────────────────────────────────────────────────────────┘
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:5173，/api 代理到 8000
 ```
 
----
+本地演示模式：先 `npm run build`，FastAPI 会直接托管 `frontend/dist`。
 
-## 📁 项目结构
+> 未配置模型或 Calibre 时，应用照常启动，只降级对应能力；`/api/v1/capabilities` 会如实报告。
 
-```
-philosophy-agent-python/
-├── README.md                  # 项目说明
-├── pyproject.toml             # uv 项目配置
-├── docker-compose.yml         # Qdrant + Neo4j + Redis
-├── .env.example               # API key 模板
-│
-├── src/                       # 核心代码
-│   ├── core/                  # LLM 调用、配置
-│   ├── data/                  # 数据处理（PDF/切分）
-│   ├── rag/                   # RAG 检索（BM25/向量/图增强）
-│   ├── prompts/               # 提示词（5 个哲学家 persona）
-│   ├── agents/                # Agent 逻辑
-│   │   ├── tools/             # Agent 工具
-│   │   ├── graph/             # LangGraph 工作流
-│   │   ├── debate/            # Multi-Agent 辩论
-│   │   └── philosophers/      # 5 个哲学家实现
-│   ├── graph/                 # Neo4j 操作
-│   ├── evaluation/            # RAGAS 评估
-│   ├── export/                # Anki/Markdown 导出
-│   └── api/                   # FastAPI 后端
-│
-├── data/                      # 数据（按需下载，不提交 Git）
-│   ├── yaml/                  # 哲学家/概念/著作档案 ✅ 上传
-│   ├── eval/                  # 评估集 ✅ 上传
-│   ├── raw/                   # 原著原文 ❌ 运行时下载
-│   ├── processed/             # 切分结果
-│   └── calibration/SEP/       # SEP 校准源
-│
-├── scripts/                   # 工具脚本
-│   ├── download_data.py       # 一键下载 10 本经典
-│   ├── init_db.py             # 一键初始化 Qdrant + Neo4j
-│   ├── rebuild_index.py       # 一键重建索引
-│   └── run_eval.py            # 一键跑 RAGAS
-│
-├── ui/                        # Streamlit 界面
-├── tests/                     # 测试
-├── notebooks/                 # 学习笔记
-└── docs/                      # 文档 + 博客
-```
-
----
-
-## 📚 哲学原著清单（默认 10 本）
-
-| 哲学家 | 著作 | 时代 | 重要概念 |
-|---|---|---|---|
-| 柏拉图 | 《理想国》 | 公元前 380 | 理念论、洞穴寓言、哲人王 |
-| 亚里士多德 | 《尼各马可伦理学》 | 公元前 340 | 德性、中庸、幸福论 |
-| 笛卡尔 | 《第一哲学沉思集》 | 1641 | 我思故我在、二元论 |
-| 康德 | 《纯粹理性批判》 | 1781 | 先天综合判断、物自体、二律背反 |
-| 黑格尔 | 《精神现象学》 | 1807 | 绝对精神、辩证法、主奴意识 |
-| 叔本华 | 《作为意志和表象的世界》 | 1818 | 意志、悲观主义 |
-| 尼采 | 《查拉图斯特拉如是说》 | 1883 | 永恒轮回、权力意志、超人 |
-| 海德格尔 | 《存在与时间》 | 1927 | 此在、存在论差异、烦 |
-| 萨特 | 《存在与虚无》 | 1943 | 存在先于本质、自由 |
-| 庄子 | 《庄子》 | 公元前 300 | 逍遥、齐物、道 |
-
-> **原著来源**：英文版 [Project Gutenberg](https://www.gutenberg.org/)，中文译本 [汉译世界学术名著丛书](https://www.cp.com.cn/)
-
----
-
-## 🎯 差异化亮点
-
-> 图例：✅ 已实现并可演示 ｜ 🚧 开发中，排期见 [ROADMAP](docs/ROADMAP.md)
-
-**已实现**
-
-1. ✅ **学术引证** — 每个论点引用原文，定位到段落
-2. ✅ **苏格拉底反问** — 5 步反问法，不给答案只追问
-3. ✅ **Neo4j 知识图谱** — 概念-哲学家-著作三元组
-4. ✅ **个人学习记忆** — 记录你的阅读历史和偏好
-5. ✅ **主动阅读计划** — 根据你的进度推荐下一步
-6. ✅ **RAGAS 评估** — 自动评估答案质量（报告产出中）
-7. ✅ **中英双语 Prompt** — 全部模板双语维护
-
-**开发中**
-
-8. 🚧 **Multi-Agent 辩论** — 5 位哲学家同台辩论
-9. 🚧 **角色扮演** — 让苏格拉底教你 vs 让康德教你（persona YAML 就绪，运行时开发中）
-10. 🚧 **思想实验模拟** — 电车难题、洞穴寓言、庄周梦蝶
-11. 🚧 **跨文化对比** — 海德格尔 vs 庄子，康德 vs 王阳明
-12. 🚧 **多格式输出** — Markdown / Anki 卡片 / Mermaid 思维导图
-
----
-
-## 🛠️ 技术栈
+## 技术栈
 
 | 层 | 选型 | 理由 |
 |---|---|---|
-| LLM | DeepSeek-V3 + Claude Sonnet 4.5 | 性价比 + 中文哲学 SOTA |
-| Embedding | bge-large-zh-v1.5（本地）| 中文 SOTA + 免费 |
-| RAG 框架 | LangChain 0.3 + LlamaIndex 0.12 | 生态成熟 |
-| Agent | LangGraph 0.2 | 状态机风格，适合 Java 思维 |
-| 向量库 | Qdrant 1.12 | Rust 实现，毫秒级检索 |
-| 知识图谱 | Neo4j 5.x | 唯一成熟选择 |
-| 后端 | FastAPI | 类型注解接近 Java |
-| 前端 | Streamlit | 不写 HTML 也能出 demo |
-| 包管理 | uv | 比 pip 快 100 倍 |
+| 后端 | FastAPI + Pydantic v2 | 类型化 API 与 LLM 结构化输出共用校验 |
+| 存储 | SQLite + SQLAlchemy 2.x + Alembic | 单用户、零运维；迁移显式可审计 |
+| 精确检索 | SQLite FTS5（`unicode61` + jieba 影子列） | 中文 2 字查询可用；Span 仍取自原文 |
+| 向量检索 | 可替换的 `VectorIndex` Protocol（默认 numpy 暴力检索） | 万级 Block 足够；sqlite-vec 作为可选后端 |
+| 书籍解析 | EbookLib + lxml；MOBI 走 Calibre `ebook-convert` | 不绕过 DRM，不自研 MOBI 解码 |
+| Agent | 自建 Python Harness + LangGraph 学习图 | Loop 可单测，图只负责编排与证据门禁 |
+| 前端 | React + TypeScript + Vite | 三栏阅读器、DOM 选区偏移、SSE 状态 |
+| 测试 | Pytest + Vitest | 离线可跑，不依赖真实模型 |
 
----
+## 仓库结构
 
-## 📖 文档导航
+```text
+app/            API、领域契约、持久化、导入、检索、Harness、LangGraph、服务
+frontend/       React 阅读学习界面
+evals/          黄金问题集与 Direct LLM / Naive RAG / Full System 基线
+migrations/     Alembic 迁移（初始版本 0001）
+scripts/        dev.py / import_book.py / export_data.py
+tests/          unit / integration / fixtures / golden
+data/           运行时数据（Git 忽略）：originals converted indexes logs app.db
+```
 
-- [架构文档](docs/architecture.md)
-- [企业级改造全景](docs/TODO.md)
-- [面试导向开发路线图](docs/ROADMAP.md)
+## 数据与隐私
 
----
+- 服务默认只监听 `127.0.0.1`；CORS 只允许本地 Origin。
+- 书籍、会话、记忆、索引全部本地；调用云端模型时只发送完成当前任务所需文本。
+- 密钥只从 `.env` 或环境变量读取，不出现在日志、Trace、导出或 API 响应。
 
-## 🎓 学习路径（6 周）
+## 旧版本
 
-| 周 | 主题 | 关键产出 |
-|---|---|---|
-| W1 | Python 基础 + RAG 最小闭环 | "什么是现象学"能查到原文 |
-| W2 | 提示工程 + 学术引证 | 5 个哲学家风格模板 |
-| W3 | Agent 基础 + 苏格拉底 | 能反问 5 轮 |
-| W4 | Multi-Agent 辩论 | 5 位哲学家辩论 |
-| W5 | Neo4j + RAGAS | 图谱可视化 + 评估 |
-| W6 | 前端 + 博客 | Streamlit + 3 篇博客 |
+上一版"苏格拉底 + 哲学家辩论 + 知识图谱"的 demo 已冻结在 git tag **`v0.1-legacy`**，不再维护。
+旧本地数据（原著 PDF、Qdrant 索引、旧记忆库、YAML 档案）移到了 `data/_legacy/`（Git 忽略），需要对照或迁移时可直接查看。
 
-详见 [面试导向开发路线图](docs/ROADMAP.md)。
+## 许可
 
----
-
-## 🤝 贡献指南
-
-欢迎贡献：
-
-- 📚 **新增哲学家档案**（在 `data/yaml/philosophers/` 加 YAML）
-- 🔍 **新增评估题**（在 `data/eval/` 加 YAML）
-- 🐛 **修 Bug / 优化 Prompt**
-- 🌐 **多语言翻译**
-
----
-
-## 📄 License
-
-MIT License - 详见 [LICENSE](LICENSE)
-
----
-
-## 🙏 致谢
-
-- [LangChain](https://github.com/langchain-ai/langchain) - RAG 框架
-- [Qdrant](https://github.com/qdrant/qdrant) - 向量数据库
-- [Neo4j](https://github.com/neo4j/neo4j) - 知识图谱
-- [DeepSeek](https://www.deepseek.com/) - 中文 SOTA LLM
-- [Stanford Encyclopedia of Philosophy](https://plato.stanford.edu/) - 校准源
-
----
-
-> **不是让 AI 替你读哲学，而是让 AI 陪你读哲学。**
-> 
-> *— 苏格拉底*
+MIT（见 `LICENSE`）。演示用书籍必须是公共领域或授权明确的文本。

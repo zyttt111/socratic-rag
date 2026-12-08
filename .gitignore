@@ -1,119 +1,39 @@
-# =====================
 # Python
-# =====================
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
 .Python
 build/
-develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
-
-# =====================
-# 虚拟环境
-# =====================
 .venv/
 venv/
-env/
-ENV/
 
-# =====================
-# 环境变量
-# =====================
+# 环境变量与密钥
 .env
 .env.local
 .env.*.local
 
-# =====================
-# 数据文件（大文件不提交）
-# =====================
-# 原著原文（用户通过 download_data.py 获取）
-data/raw/
-data/raw/**/*
+# 运行数据：书籍、索引、日志、数据库、记忆一律不提交
+data/
+!data/.gitkeep
 
-# 切分后文本 + Embedding
-data/processed/*.bin
-data/processed/embeddings/
-data/processed/*.npy
-data/processed/*.npz
+# 前端
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
-# 数据库
-qdrant_storage/
-data/qdrant_local/
-neo4j_data/
-neo4j_logs/
-redis_data/
-
-# 个人学习记忆（SQLite，含阅读历史与偏好）
-data/memory.db
-data/memory.db-*
-
-# 切分/抽取缓存（LLM 审计含思考痕迹）
-data/processed/
-data/processed/**/*
-
-# =====================
-# 模型权重（大文件）
-# =====================
-models/
-*.pt
-*.pth
-*.gguf
-*.bin
-*.safetensors
-
-# =====================
-# 测试 & 日志
-# =====================
+# 测试与工具缓存
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
-.coverage.*
 coverage.xml
-*.cover
-.hypothesis/
-.tox/
+
+# 日志、OS、IDE
 logs/
 *.log
-
-# =====================
-# IDE & OS
-# =====================
-.vscode/
-.idea/
-*.swp
-*.swo
 .DS_Store
-Thumbs.db
-*.tmp
-
-# =====================
-# Jupyter
-# =====================
-.ipynb_checkpoints/
-*.ipynb_checkpoints
-
-# =====================
-# Celery
-# =====================
-celerybeat-schedule
-celerybeat.pid
-
-# =====================
-# Streamlit
-# =====================
-.streamlit/secrets.toml
+.idea/
+.vscode/
+*.swp

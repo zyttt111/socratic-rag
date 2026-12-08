@@ -1,0 +1,287 @@
+"""SQLAlchemy 表结构（DEVELOPMENT_SPEC 第 6.3 节，另加 import_jobs 见第 7.1 节）。
+
+约定：
+- 主键为字符串 ID（由应用层生成，前缀区分类型）。
+- 枚举以字符串存储，校验在领域层完成，便于 SQLite 与未来迁移。
+- 外键级联删除仅作用于派生数据；源文件由导入服务负责删除策略。
+"""
+
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(server_default=func.current_timestamp())
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.current_timestamp(), onupdate=func.current_timestamp()
+    )
+
+
+class Work(TimestampMixin, Base):
+    __tablename__ = "works"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    author: Mapped[str] = mapped_column(String(256), nullable=False)
+    language: Mapped[str | None] = mapped_column(String(16))
+
+    editions: Mapped[list["Edition"]] = relationship(back_populates="work")
+
+
+class Edition(TimestampMixin, Base):
+    __tablename__ = "editions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    work_id: Mapped[str] = mapped_column(ForeignKey("works.id", ondelete="CASCADE"), index=True)
+    translator: Mapped[str | None] = mapped_column(String(256))
+    publisher: Mapped[str | None] = mapped_column(String(256))
+    pub_date: Mapped[str | None] = mapped_column(String(64))
+    isbn: Mapped[str | None] = mapped_column(String(32))
+    language: Mapped[str | None] = mapped_column(String(16))
+    citation_scheme: Mapped[str | None] = mapped_column(String(128))
+
+    work: Mapped[Work] = relationship(back_populates="editions")
+    documents: Mapped[list["Document"]] = relationship(back_populates="edition")
+
+
+class Document(TimestampMixin, Base):
+    __tablename__ = "documents"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    edition_id: Mapped[str] = mapped_column(
+        ForeignKey("editions.id", ondelete="CASCADE"), index=True
+    )
+    file_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    file_format: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    parser_version: Mapped[str | None] = mapped_column(String(64))
+    conversion_chain: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="uploaded")
+    quality_report: Mapped[dict | None] = mapped_column(JSON)
+
+    edition: Mapped[Edition] = relationship(back_populates="documents")
+    sections: Mapped[list["Section"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
+    blocks: Mapped[list["Block"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
+
+
+class ImportJob(TimestampMixin, Base):
+    __tablename__ = "import_jobs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="uploaded")
+    stage: Mapped[str] = mapped_column(String(32), nullable=False, default="uploaded")
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_detail: Mapped[str | None] = mapped_column(Text)
+
+
+class Section(TimestampMixin, Base):
+    __tablename__ = "sections"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    parent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("sections.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    reading_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_href: Mapped[str | None] = mapped_column(String(1024))
+
+    document: Mapped[Document] = relationship(back_populates="sections")
+    blocks: Mapped[list["Block"]] = relationship(
+        back_populates="section", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (UniqueConstraint("document_id", "reading_order"),)
+
+
+class Block(TimestampMixin, Base):
+    __tablename__ = "blocks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    section_id: Mapped[str] = mapped_column(
+        ForeignKey("sections.id", ondelete="CASCADE"), index=True
+    )
+    # 冗余存 document_id，避免目录查询逐级 join，也便于按书过滤
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    text_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    reading_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    block_type: Mapped[str] = mapped_column(String(16), nullable=False, default="paragraph")
+    source_locator: Mapped[dict | None] = mapped_column(JSON)
+
+    section: Mapped[Section] = relationship(back_populates="blocks")
+    document: Mapped[Document] = relationship(back_populates="blocks")
+    spans: Mapped[list["Span"]] = relationship(
+        back_populates="block", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "reading_order"),
+        Index("ix_blocks_document_order", "document_id", "reading_order"),
+    )
+
+
+class BlockLink(TimestampMixin, Base):
+    __tablename__ = "block_links"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_block_id: Mapped[str] = mapped_column(
+        ForeignKey("blocks.id", ondelete="CASCADE"), index=True
+    )
+    target_block_id: Mapped[str] = mapped_column(
+        ForeignKey("blocks.id", ondelete="CASCADE"), index=True
+    )
+    link_type: Mapped[str] = mapped_column(String(32), nullable=False, default="reference")
+
+
+class Span(TimestampMixin, Base):
+    __tablename__ = "spans"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    block_id: Mapped[str] = mapped_column(
+        ForeignKey("blocks.id", ondelete="CASCADE"), index=True
+    )
+    start: Mapped[int] = mapped_column(Integer, nullable=False)
+    end: Mapped[int] = mapped_column(Integer, nullable=False)
+    quote_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_role: Mapped[str] = mapped_column(String(32), nullable=False, default="primary_text")
+    created_by_run_id: Mapped[str | None] = mapped_column(String(64))
+
+    block: Mapped[Block] = relationship(back_populates="spans")
+
+
+class Concept(TimestampMixin, Base):
+    __tablename__ = "concepts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    work_id: Mapped[str] = mapped_column(ForeignKey("works.id", ondelete="CASCADE"), index=True)
+    canonical_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    aliases: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+
+    __table_args__ = (UniqueConstraint("work_id", "canonical_name"),)
+
+
+class ConceptMention(TimestampMixin, Base):
+    __tablename__ = "concept_mentions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    concept_id: Mapped[str] = mapped_column(
+        ForeignKey("concepts.id", ondelete="CASCADE"), index=True
+    )
+    span_id: Mapped[str] = mapped_column(ForeignKey("spans.id", ondelete="CASCADE"), index=True)
+    mention_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="occurrence")
+    verification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+
+
+class StudySession(TimestampMixin, Base):
+    __tablename__ = "study_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_anchor: Mapped[dict | None] = mapped_column(JSON)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="close_read")
+
+    runs: Mapped[list["StudyRun"]] = relationship(back_populates="session")
+
+
+class StudyRun(TimestampMixin, Base):
+    __tablename__ = "study_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("study_sessions.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    model_name: Mapped[str | None] = mapped_column(String(128))
+    prompt_version: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime | None] = mapped_column()
+    ended_at: Mapped[datetime | None] = mapped_column()
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    final_payload: Mapped[dict | None] = mapped_column(JSON)
+
+    session: Mapped[StudySession] = relationship(back_populates="runs")
+    events: Mapped[list["AgentEvent"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan"
+    )
+
+
+class AgentEvent(Base):
+    __tablename__ = "agent_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("study_runs.id", ondelete="CASCADE"), index=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.current_timestamp())
+
+    run: Mapped[StudyRun] = relationship(back_populates="events")
+
+    __table_args__ = (UniqueConstraint("run_id", "sequence"),)
+
+
+class MemoryProposal(TimestampMixin, Base):
+    __tablename__ = "memory_proposals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("study_runs.id", ondelete="SET NULL"), index=True
+    )
+    memory_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    evidence: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    decided_at: Mapped[datetime | None] = mapped_column()
+
+
+class Memory(TimestampMixin, Base):
+    __tablename__ = "memories"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    memory_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    evidence: Mapped[list | None] = mapped_column(JSON)
+    supersedes_id: Mapped[str | None] = mapped_column(
+        ForeignKey("memories.id", ondelete="SET NULL"), index=True
+    )
+
+
+class ReviewItem(TimestampMixin, Base):
+    __tablename__ = "review_items"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(
+        ForeignKey("memories.id", ondelete="CASCADE"), index=True
+    )
+    due_at: Mapped[datetime | None] = mapped_column()
+    state: Mapped[dict | None] = mapped_column(JSON)

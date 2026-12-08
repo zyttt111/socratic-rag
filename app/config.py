@@ -1,0 +1,92 @@
+"""应用配置。
+
+环境变量命名与 DEVELOPMENT_SPEC 第 18.1 节一致（APP_* / MODEL_* / EMBEDDING_*）。
+密钥只从环境读取，任何日志与 API 响应不得回显。
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+        protected_namespaces=(),
+    )
+
+    # 应用
+    app_host: str = "127.0.0.1"  # 默认只监听本机，不开放局域网
+    app_port: int = 8000
+    app_data_dir: Path = PROJECT_ROOT / "data"
+    app_database_url: str = ""
+    app_log_level: str = "INFO"
+    app_frontend_dist: Path = PROJECT_ROOT / "frontend" / "dist"
+    app_cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
+
+    # 书库导入
+    calibre_converter_path: str = ""
+    upload_max_bytes: int = 100 * 1024 * 1024
+    epub_max_extracted_bytes: int = 512 * 1024 * 1024
+
+    # 模型网关
+    model_provider: str = ""
+    model_name: str = ""
+    model_api_key: str = ""
+    model_base_url: str = ""
+
+    embedding_provider: str = ""
+    embedding_model: str = ""
+    embedding_api_key: str = ""
+
+    # Agent / 检索约束
+    agent_max_steps: int = 8
+    agent_max_tool_failures: int = 3
+    agent_max_repair_attempts: int = 2
+    retrieval_limit: int = 8
+    retrieval_rrf_k: int = 60
+    neighbor_max_chars: int = 12000
+    tool_timeout_seconds: float = 30
+    model_timeout_seconds: float = 120
+
+    @property
+    def database_url(self) -> str:
+        if self.app_database_url:
+            return self.app_database_url
+        return f"sqlite:///{(self.app_data_dir / 'app.db').resolve()}"
+
+    @property
+    def originals_dir(self) -> Path:
+        return self.app_data_dir / "originals"
+
+    @property
+    def converted_dir(self) -> Path:
+        return self.app_data_dir / "converted"
+
+    @property
+    def indexes_dir(self) -> Path:
+        return self.app_data_dir / "indexes"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.app_data_dir / "logs"
+
+    def ensure_dirs(self) -> None:
+        for d in (self.app_data_dir, self.originals_dir, self.converted_dir,
+                  self.indexes_dir, self.logs_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

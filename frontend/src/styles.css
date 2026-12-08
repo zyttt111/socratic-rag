@@ -1,0 +1,55 @@
+:root {
+  color-scheme: light dark;
+  font-family: "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+  line-height: 1.7;
+  --fg: #1f2328;
+  --muted: #5b6570;
+  --bg: #fbfaf7;
+  --accent: #6b4f2a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e6e1d8;
+    --muted: #9aa4ae;
+    --bg: #17181a;
+    --accent: #c8a97e;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.shell {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+h1 {
+  font-size: 2rem;
+  margin: 0;
+  color: var(--accent);
+}
+
+.sub {
+  color: var(--muted);
+  margin-top: 0.25rem;
+}
+
+section {
+  margin-top: 2rem;
+  border-top: 1px solid color-mix(in srgb, var(--muted) 30%, transparent);
+  padding-top: 1rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+}
+
+.error {
+  color: #b54708;
+}
