@@ -49,21 +49,14 @@ is_template() {
     return 1
 }
 
-# 夹具放行：公共领域测试书。可被 .claude/git-commit.exclude 覆盖。
-is_fixture_allowed() {
-    case "$1" in
-        tests/fixtures/*.epub|tests/fixtures/*.mobi|tests/fixtures/*.pdf) return 0 ;;
-    esac
-    return 1
-}
-
-# 内置敏感规则；打印命中的原因，未命中返回 1。
-sensitive_reason() {
+# 书籍与切片资源：默认一律禁止。不设全局路径例外（tests/fixtures 也不例外），
+# 仅允许 .claude/git-commit.exclude 逐个列出放行的公共领域夹具。
+is_book_asset() {
     case "$1" in
         .env|.env.*|*.env|*.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|id_rsa*|id_ed25519*|*.npmrc|.netrc|.pypirc)
             echo "密钥/凭据文件"; return 0 ;;
         *.epub|*.mobi|*.azw|*.azw3|*.pdf|*.djvu|*.fb2|*.cbz|*.cbr|*.chm)
-            echo "书籍资源"; return 0 ;;
+            echo "书籍原文"; return 0 ;;
         books/*|library/*|uploads/*|data/originals/*|data/converted/*|data/indexes/*|data/processed/*|data/slices/*|data/chunks/*)
             echo "书籍/切片导入产物"; return 0 ;;
         data/*|*.db|*.db-wal|*.db-shm|*.sqlite|*.sqlite3)
@@ -129,12 +122,7 @@ classify() {
         SENSITIVE=$((SENSITIVE+1))
         return
     fi
-    if is_fixture_allowed "$p"; then
-        printf 'SAFE\t%s\tallowlist\n' "$p"
-        SAFE=$((SAFE+1))
-        return
-    fi
-    if reason=$(sensitive_reason "$p"); then
+    if reason=$(is_book_asset "$p"); then
         printf 'SENSITIVE\t%s\t%s\n' "$p" "$reason"
         SENSITIVE=$((SENSITIVE+1))
         return

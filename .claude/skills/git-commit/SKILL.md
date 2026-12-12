@@ -43,14 +43,16 @@ bash .claude/skills/git-commit/scripts/exclude_check.sh            # 检查已�
 |---|---|---|
 | `SENSITIVE` | 命中书籍、切片、凭据、数据库或个人数据规则 | **禁止提交**。已暂存的用 `git restore --staged -- <path>` 撤出；未跟踪的不要 add |
 | `WARN` | 普通文件里出现疑似密钥字面量（如 `sk-ant-`、`BEGIN ... PRIVATE KEY`、带值的 `API_KEY=`） | 打开文件确认；真实凭据必须从变更中移除并告知用户 |
-| `SAFE` | 其余文件，可作为候选；带 `allowlist` 的是模板文件或公共领域夹具 | 按用户意图与拆分判断选择 |
+| `SAFE` | 其余文件，可作为候选；带 `allowlist` 的是模板文件。注意：书籍原文即使出现在 `tests/fixtures/` 也不算 allowlist | 按用户意图与拆分判断选择 |
 
 规则细节：
 
-- 书籍格式（EPUB/MOBI/AZW/PDF 等）默认禁止，唯一例外是 `tests/fixtures/` 下的公共领域测试夹具（见 `tests/fixtures/README.md`）。
+- **书籍原文（EPUB/MOBI/AZW/AZW3/PDF/DJVU/FB2/CBZ/CHM 等）默认全部禁止**，无论路径在哪，
+  包括新增或重新生成的 `tests/fixtures/` 夹具；确需放行时经用户确认后，在
+  `.claude/git-commit.exclude` 里用 `!<path>` 逐文件列出，不要按目录或扩展名放行。
 - `.env` 一律禁止；`.env.example`、`*.example`、`*.sample`、`*.template` 允许，但其中只能有空值占位，不得含真实密钥。
 - `data/`、`data/originals/`、`data/converted/`、`data/indexes/`、`data/processed/`、`data/slices/`、`data/chunks/`、数据库文件与日志均为本地运行产物，不提交。
-- 项目特定规则写在 `.claude/git-commit.exclude`：每行一个 glob，`!` 前缀为反向规则（按最后一个命中生效）；夹具例外也可被它覆盖。
+- 项目特定规则写在 `.claude/git-commit.exclude`：每行一个 glob，`!` 前缀为反向规则（按最后一个命中生效），可用来覆盖书籍默认禁止。
 - 用户点名要提交一个 SENSITIVE 文件时，拒绝并说明原因；可建议把它加入 `.gitignore` 或 `.claude/git-commit.exclude`。
 
 ### 3. 读取 diff
