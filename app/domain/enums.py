@@ -86,6 +86,23 @@ class RunStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ImportErrorCode(StrEnum):
+    """导入阶段错误码（DEVELOPMENT_SPEC 第 9.4 节）。
+
+    前端按 code 给出可操作提示；错误详情不包含堆栈。
+    """
+
+    INVALID_EPUB = "INVALID_EPUB"
+    UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+    EMPTY_DOCUMENT = "EMPTY_DOCUMENT"
+    ZIP_PATH_TRAVERSAL = "ZIP_PATH_TRAVERSAL"
+    ZIP_LIMIT_EXCEEDED = "ZIP_LIMIT_EXCEEDED"
+    DUPLICATE_DOCUMENT = "DUPLICATE_DOCUMENT"
+    CONVERTER_UNAVAILABLE = "CONVERTER_UNAVAILABLE"
+    CONVERSION_FAILED = "CONVERSION_FAILED"
+    DRM_PROTECTED = "DRM_PROTECTED"
+
+
 class AnswerStatus(StrEnum):
     ANSWERED = "answered"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"

@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     calibre_converter_path: str = ""
     upload_max_bytes: int = 100 * 1024 * 1024
     epub_max_extracted_bytes: int = 512 * 1024 * 1024
+    epub_max_entries: int = 4096
 
     # 模型网关
     model_provider: str = ""
