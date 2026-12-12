@@ -2,8 +2,17 @@
 
 错误响应遵循 DEVELOPMENT_SPEC 第 14.1 节：
 {"error": {"code", "message", "request_id", "details"}}，不返回堆栈。
+
+装配顺序（修改前先读这里）：
+1. `create_app()` 注册 CORS 与 request_id 中间件；
+2. `register_routes()` 挂载业务路由（当前只有 health/settings/capabilities）；
+3. `mount_frontend()` 最后执行，因为 StaticFiles 挂在 "/" 会吞掉其后注册的路由。
+
+`request_id` 生命周期：中间件写入 contextvar，成功分支 reset；异常分支故意不 reset，
+留给 `unhandled_handler` 写日志后再由下一请求覆盖（ContextVar 每个请求都会重新 set）。
 """
 
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +25,9 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import get_settings
+from app.logging import configure_logging, reset_request_id, set_request_id
+
+logger = logging.getLogger("app.request")
 
 
 class AppError(Exception):
@@ -45,8 +57,14 @@ def _error_response(request_id: str, code: str, message: str, status_code: int, 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """启动：确保数据目录存在并初始化结构化日志；关闭：释放数据库引擎。
+
+    注意：日志初始化放在 lifespan 而非模块导入期，测试里 `create_app()` 不会
+    重复注册 handler；应用启动进程只执行一次。
+    """
     settings = get_settings()
     settings.ensure_dirs()
+    configure_logging(settings)
     yield
     from app.repository.db import reset_engine
 
@@ -67,8 +85,21 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next):  # noqa: ANN001
+        """每个请求生成或沿用 `x-request-id`，并注入日志上下文。
+
+        - 前端/代理传入的 `x-request-id` 原样沿用，便于跨系统关联；
+        - 响应头回写，前端可在错误提示中展示；
+        - 异常路径不 reset（见模块 docstring）。
+        """
         request.state.request_id = request.headers.get("x-request-id") or f"req_{uuid.uuid4().hex}"
-        response = await call_next(request)
+        token = set_request_id(request.state.request_id)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # 异常路径由 unhandled_handler 记录日志，此时 request_id 必须仍然有效，
+            # 因此在成功分支才 reset。ContextVar 每个请求都会重新 set，不会串号。
+            raise
+        reset_request_id(token)
         response.headers["x-request-id"] = request.state.request_id
         return response
 
@@ -93,6 +124,15 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled_handler(request: Request, exc: Exception):  # noqa: ANN202
+        """兜底：先写带堆栈的 JSONL 日志，再返回不含堆栈的统一错误信封。
+
+        模型 Provider、数据库、解析器的未处理异常都会经过这里；M9 起还应把
+        `run_id` 一起写入（目前 Request 级别只有 request_id）。
+        """
+        logger.exception(
+            "unhandled exception",
+            extra={"request_id": getattr(request.state, "request_id", None), "method": request.method},
+        )
         return _error_response(
             request.state.request_id, "INTERNAL_ERROR", "服务内部错误，请查看本地日志。", 500
         )
@@ -103,6 +143,7 @@ def create_app() -> FastAPI:
 
 
 def register_routes(app: FastAPI) -> None:
+    """挂载业务路由。新增 API 模块时在这里 include_router，不要写进 create_app。"""
     from app.api import health
 
     app.include_router(health.router, prefix="/api/v1")
