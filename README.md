@@ -21,8 +21,10 @@
 
 | 阶段 | 状态 |
 |---|---|
-| Day 0 骨架：配置 / 错误信封 / 健康检查 / 首个迁移 / 前端选举区模块 | 已完成，22 后端测试 + 6 前端测试通过 |
-| Gate A 第 1 周：EPUB 解析、Import Job、TOC/Block API、阅读器 | 进行中 |
+| Day 0 骨架：配置 / 错误信封 / 健康检查 / 首个迁移 / 前端选区模块 | 已完成 |
+| M0 工程基线：ruff 清零、结构化日志与密钥脱敏、两本 Fixture、一键检查与 CI | 已完成 |
+| M1 EPUB 结构解析：SHA-256、ZIP 安全、OPF/Spine/Nav/NCX、目录树与阅读顺序分离、Block 候选 | 已完成，64 后端测试 + 6 前端测试通过 |
+| Gate A 第 1 周：Import Job、TOC/Block API、阅读器（M2–M5） | 进行中 |
 | Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 未开始 |
 | Gate C 第 3 周：LangGraph 学习闭环、三种教学模式、记忆确认、MOBI | 未开始 |
 | Gate D 第 4 周：黄金问题集、基线对比、安全回归、演示 | 未开始 |
@@ -49,6 +51,20 @@ npm run dev        # http://localhost:5173，/api 代理到 8000
 本地演示模式：先 `npm run build`，FastAPI 会直接托管 `frontend/dist`。
 
 > 未配置模型或 Calibre 时，应用照常启动，只降级对应能力；`/api/v1/capabilities` 会如实报告。
+
+## 检查与 CI
+
+```bash
+uv run python scripts/check.py            # ruff + pytest + 前端 test + build
+uv run python scripts/check.py --backend  # 只跑后端（前端依赖未安装时使用）
+
+# 只解析 EPUB 并打印结构摘要 / 质量报告，不写数据库
+uv run python scripts/import_book.py tests/fixtures/plato_republic_jowett_excerpt.epub --dry-run
+```
+
+CI 在 `.github/workflows/ci.yml` 中执行同一命令，口径与本地一致。
+结构化日志写入 `data/logs/app.jsonl`（JSONL，带 `request_id`/`run_id`），密钥在落盘前脱敏。
+Gate A 的两本测试 EPUB 位于 `tests/fixtures/`，来源与许可见该目录 `README.md`。
 
 ## 技术栈
 
@@ -84,7 +100,7 @@ data/           运行时数据（Git 忽略）：originals converted indexes lo
 ## 旧版本
 
 上一版"苏格拉底 + 哲学家辩论 + 知识图谱"的 demo 已冻结在 git tag **`v0.1-legacy`**，不再维护。
-旧本地数据（原著 PDF、Qdrant 索引、旧记忆库、YAML 档案）移到了 `data/_legacy/`（Git 忽略），需要对照或迁移时可直接查看。
+旧本地数据（原著 PDF、Qdrant 索引、旧记忆库、YAML 档案）已移到仓库之外的本地归档目录（不在 Git 内），需要对照或迁移时在本地工作区查看。
 
 ## 许可
 

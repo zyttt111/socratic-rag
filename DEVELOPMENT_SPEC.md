@@ -503,16 +503,68 @@ uploaded
 
 ```python
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, Field
+
+from app.domain.enums import BlockType
+
+
+class BookImportError(Exception):
+    """导入失败；code 来自 9.4 错误码表。可重试与否由 code 决定。"""
+
+
+class TocNode(BaseModel):
+    title: str
+    href: str | None = None       # OPF 相对路径，已去掉 fragment
+    fragment: str | None = None
+    order: int                    # TOC 先序遍历序号
+    children: list["TocNode"] = Field(default_factory=list)
+
+
+class ParsedSection(BaseModel):
+    id: str
+    parent_id: str | None = None  # M1 按 Spine 平铺，分组节点在 TOC 中
+    title: str
+    reading_order: int
+    source_href: str | None = None
+    toc_order: int | None = None
+
+
+class ParsedBlock(BaseModel):
+    id: str
+    section_id: str
+    reading_order: int
+    block_type: BlockType
+    text: str
+    text_hash: str
+    source_locator: dict           # spine_href / dom_path / xpath
+
+
+class ParsedLink(BaseModel):
+    source_block_id: str
+    source_spine_href: str
+    target_spine_href: str | None = None   # 外部链接为 None
+    target_fragment: str | None = None
+    target_block_id: str | None = None
+    link_type: str                 # footnote / reference / external
 
 
 class ParsedBook(BaseModel):
+    document_id: str               # 由文件 SHA-256 派生，可复现
+    file_hash: str
     title: str
-    language: str | None
-    toc: list[dict]
-    sections: list[dict]
-    blocks: list[dict]
-    links: list[dict]
+    author: str | None = None
+    language: str | None = None
+    rights: str | None = None
+    source_note: str | None = None
+    toc: list[TocNode]             # 目录树，顺序与 Spine 分开
+    toc_source: Literal["nav", "ncx", "spine"]
+    sections: list[ParsedSection]  # 每个正文 Spine 单元一个
+    blocks: list[ParsedBlock]
+    links: list[ParsedLink]
+    stats: dict[str, int]          # section/block/image/table 计数
+    quality: ImportQualityReport   # 真实解析得到的质量事实
     warnings: list[str]
 
 
@@ -520,6 +572,14 @@ class BookImporter(Protocol):
     def supports(self, path: Path) -> bool: ...
     def parse(self, path: Path) -> ParsedBook: ...
 ```
+
+M1 的两条建模约定：
+
+- `sections` 按 Spine 平铺；TOC 中的分组节点（如仅有标题、无 href 的"Book VII"）只存在于
+  `toc` 树。M3 持久化前必须在 spec 6.3 明确：目录树存 `toc_json`，还是把分组节点也建成
+  `sections`（后者需要解决 `(document_id, reading_order)` 唯一约束）。
+- Block ID 由 `sha256(document_id + spine_href + dom_path + text_hash)` 取前 32 位十六进制；
+  `document_id` 由源文件 SHA-256 派生，因此同一文件重复导入得到相同 ID。
 
 MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路径；真正的书籍结构解析只能由 EPUB Importer 负责，避免两套正文逻辑。
 
@@ -534,6 +594,8 @@ MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路
 7. 解析内部链接，尽量建立正文与脚注／尾注关系。
 8. 执行保守文本规范化：合并明确空白，不随意删字、不改标点、不做繁简转换。
 9. 计算 Block 文本哈希，写入 Canonical Store。
+    - Block ID 由 `sha256(document_id + spine_href + dom_path + text_hash)` 派生并截断，
+      保证同一输入可复现；重复导入同一文件时命中已有 Document，不重新分配 ID。
 10. 建立 FTS 和向量索引；索引失败不应破坏已解析正文。
 11. 输出解析质量报告，进入 `ready` 或带警告的 `ready`。
 
@@ -605,12 +667,18 @@ class RetrievalQuery(BaseModel):
 
 class RetrievalHit(BaseModel):
     block_id: str
-    span_id: str
+    span_id: str | None = None   # 见下方说明
+    match_start: int | None = None  # 精确命中在 Block 文本中的字符区间
+    match_end: int | None = None
     section_path: list[str]
     exact_rank: int | None = None
     semantic_rank: int | None = None
     combined_score: float
 ```
+
+`span_id` 在检索阶段可以为 `None`：M6 精确命中可先生成候选区间，M7 语义命中默认整 Block；
+真正被回答引用的 Span 由 CitationRenderer 持久化。若实现选择"命中即建 Span"，则在此处回填 ID。
+无论采用哪种方式，`exact_text` 都只能由 Repository 按坐标生成，不来自检索结果或模型。
 
 第一版使用 Reciprocal Rank Fusion 合并两路排序，避免直接比较 FTS 分数与向量距离。`rrf_k`、两路权重和召回数量写入配置，不散落为魔法数字。
 
@@ -738,6 +806,20 @@ TIMEOUT
 CANCELLED
 PERMISSION_DENIED
 INTERNAL_ERROR
+```
+
+导入阶段错误码（M1/M3 使用，前端按 code 给出可操作提示，不展示堆栈）：
+
+```text
+INVALID_EPUB          ZIP/OPF/Spine 结构不合法或缺失必要文件
+UNSUPPORTED_FORMAT    文件既不是 EPUB 也不是可转换的 MOBI
+EMPTY_DOCUMENT        解析成功但没有任何有效 Block
+ZIP_PATH_TRAVERSAL    条目路径穿越或绝对路径
+ZIP_LIMIT_EXCEEDED    解压总量/条目数超过配置上限
+DUPLICATE_DOCUMENT    文件 SHA-256 已存在（返回已有 Document，不重复导入）
+CONVERTER_UNAVAILABLE MOBI 需要 Calibre 但未配置或不可执行
+CONVERSION_FAILED     转换器返回非零退出
+DRM_PROTECTED         MOBI 带 DRM，明确拒绝，不尝试绕过
 ```
 
 ### 9.5 Agent Loop 参考骨架
@@ -1703,6 +1785,7 @@ NEIGHBOR_MAX_CHARS=12000
 
 UPLOAD_MAX_BYTES=
 EPUB_MAX_EXTRACTED_BYTES=
+EPUB_MAX_ENTRIES=4096
 TOOL_TIMEOUT_SECONDS=
 MODEL_TIMEOUT_SECONDS=
 ```
