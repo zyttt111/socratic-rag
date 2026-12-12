@@ -18,9 +18,19 @@ import pytest
 from app.config import PROJECT_ROOT, Settings
 from app.domain.enums import BlockType, ImportErrorCode
 from app.domain.spans import slice_span, text_hash, verify_span
-from app.importers.base import BookImportError, document_id_from_hash, normalize_text
+from app.importers.base import (
+    BookImportError,
+    CreatorRef,
+    ImportQualityReport,
+    TocNode,
+    author_key_for,
+    document_id_from_hash,
+    normalize_text,
+    resolve_author_ref,
+)
 from app.importers.epub import inspect_zip, sniff_format
 from app.importers.epub_importer import EpubImporter
+from app.importers.index_plan import extract_blocks, resolve_links, section_path_for
 from app.importers.structure import normalize_href
 
 FIXTURES = PROJECT_ROOT / "tests" / "fixtures"
@@ -98,12 +108,17 @@ def test_english_fixture_blocks_and_footnote_links(importer: EpubImporter):
     assert cave_blocks[1].text.startswith("And now, I said")
     assert any("shadows of the images" in b.text for b in cave_blocks)
 
-    noterefs = [link for link in book.links if link.link_type == "footnote"]
+    noterefs = [link for link in book.links if link.link_type == "footnote_ref"]
     assert any(link.target_fragment == "fn1" for link in noterefs)
     assert any(link.target_fragment == "fn2" for link in noterefs)
     # fragment 应解析到 Notes 单元里的真实 Block
     assert all(link.target_block_id for link in noterefs)
     assert book.quality.orphan_notes == []
+    # 注释回链正文：notes.xhtml → book1.xhtml#fnref1
+    backrefs = [link for link in book.links if link.link_type == "footnote_backref"]
+    assert any(link.target_fragment == "fnref1" for link in backrefs)
+    assert any(link.target_fragment == "fnref2" for link in backrefs)
+    assert all(link.target_block_id for link in backrefs)
 
     notes_blocks = [b for b in book.blocks if b.section_id == book.sections[3].id]
     assert notes_blocks[0].block_type is BlockType.HEADING
@@ -427,3 +442,187 @@ def test_cli_reports_error_code_without_traceback(tmp_path: Path):
     assert result.returncode == 1
     assert "UNSUPPORTED_FORMAT" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# M2：规范化边界、作者维度、注释类型、链接方向、章节路径、质量报告
+# ---------------------------------------------------------------------------------
+
+XHTML_NS = (
+    'xmlns="http://www.w3.org/1999/xhtml" '
+    'xmlns:epub="http://www.idpf.org/2007/ops"'
+)
+
+
+def _xhtml(body: str) -> bytes:
+    return f'<html {XHTML_NS}><body>{body}</body></html>'.encode()
+
+
+def _unit_blocks(body: str, unit: str = "ch1.xhtml", notes_seen=None):  # noqa: ANN001
+    quality = ImportQualityReport()
+    return extract_blocks(
+        _xhtml(body),
+        unit_href=unit,
+        document_id="doc_x",
+        section_id="sec_x",
+        reading_order_start=0,
+        quality=quality,
+        duplicate_hashes=notes_seen,
+    ), quality
+
+
+def test_normalize_text_handles_invisible_and_space_variants():
+    # NBSP / 全角空格按空白合并；零宽字符删除，但普通标点与 CJK 原样保留
+    assert normalize_text("a b") == "a b"
+    assert normalize_text("a　b") == "a b"
+    assert normalize_text("a​b") == "ab"
+    assert normalize_text("a­­b") == "ab"
+    assert normalize_text("“先验”——康德。") == "“先验”——康德。"
+    assert normalize_text("A—B") == "A—B"  # 破折号不是软连字符
+
+
+def test_parser_version_is_recorded_and_reproducible(importer: EpubImporter):
+    first = importer.parse(ENGLISH)
+    second = importer.parse(ENGLISH)
+    assert first.parser_version.startswith("epub-m2/")
+    assert first.parser_version == second.parser_version
+
+
+def test_author_key_and_contributors_are_separated(importer: EpubImporter):
+    english = importer.parse(ENGLISH)
+    # 元数据是 "Plato; translated by Benjamin Jowett"（脏元数据）：作者与译者分开
+    assert english.author is not None
+    assert english.author.name == "Plato"
+    assert english.author_key == "plato"
+    assert english.author.source == "opf_creator"
+    assert any("Jowett" in c for c in english.contributors)
+    assert english.quality.author_resolution == "ok"
+
+    chinese = importer.parse(CHINESE)
+    assert chinese.author_key == "庄周"
+    assert chinese.quality.author_resolution == "ok"
+
+
+def test_author_key_helpers():
+    assert author_key_for("Plato") == "plato"
+    assert author_key_for("庄周") == "庄周"
+    ref, status, contributors = resolve_author_ref(
+        [CreatorRef(name="Plato", role="aut"), CreatorRef(name="Jowett", role="trl")],
+        "fallback title",
+    )
+    assert status == "ok" and ref.key == "plato" and contributors == ["Jowett"]
+
+    missing, status, _ = resolve_author_ref([], "《理想国》(柏拉图)")
+    assert status == "fallback" and missing.source == "fallback" and missing.key
+
+
+def test_footnote_and_endnote_types_are_distinct():
+    out, quality = _unit_blocks('<p epub:type="endnote" id="en1">An endnote.</p>')
+    assert out.blocks[0].block_type is BlockType.ENDNOTE
+    assert out.unknown_notes == 0
+
+    out, quality = _unit_blocks('<p epub:type="footnote" id="fn1">A footnote.</p>')
+    assert out.blocks[0].block_type is BlockType.FOOTNOTE
+
+    # 只有 notes-like 位置、没有声明类型：仍算脚注，但质量报告标 unknown
+    out, quality = _unit_blocks('<p id="fn9">Type missing.</p>', unit="notes.xhtml")
+    assert out.blocks[0].block_type is BlockType.FOOTNOTE
+    assert out.blocks[0].source_role.value == "translator_note"
+    assert out.unknown_notes == 1
+
+
+def test_note_blocks_carry_translator_role(importer: EpubImporter):
+    book = importer.parse(ENGLISH)
+    notes_section = book.sections[3]
+    notes_blocks = [b for b in book.blocks if b.section_id == notes_section.id]
+    assert all(b.source_role.value == "translator_note" for b in notes_blocks[1:])
+    body_blocks = [b for b in book.blocks if b.section_id != notes_section.id]
+    assert all(b.source_role.value == "primary_text" for b in body_blocks)
+    # 英文 Fixture 的注释块没有显式 epub:type，质量报告应如实标注
+    assert book.quality.note_role_resolution == "unknown"
+    assert any("note_role_resolution" in w or "注释" in w for w in book.quality.warnings)
+
+
+def test_duplicate_detection_spans_units():
+    quality = ImportQualityReport()
+    seen: set[str] = set()
+    first = extract_blocks(
+        _xhtml("<p>Repeated paragraph.</p>"), "a.xhtml", "doc_x", "sec_a", 0, quality,
+        duplicate_hashes=seen,
+    )
+    second = extract_blocks(
+        _xhtml("<p>Repeated paragraph.</p>"), "b.xhtml", "doc_x", "sec_b", 0, quality,
+        duplicate_hashes=seen,
+    )
+    assert first.duplicate_count == 0
+    assert second.duplicate_count == 1
+    assert quality.duplicate_entries == ["b.xhtml:body/p[0]"]
+
+
+def test_link_directions_and_external_links():
+    quality = ImportQualityReport()
+    body = extract_blocks(
+        _xhtml(
+            '<p>text<a epub:type="noteref" href="notes.xhtml#fn1" id="r1">1</a>'
+            '<a href="https://example.org">site</a></p>'
+        ),
+        "ch1.xhtml", "doc_x", "sec_x", 0, quality,
+    )
+    notes = extract_blocks(
+        _xhtml('<p id="fn1"><a href="ch1.xhtml#r1">back</a> note</p>'),
+        "notes.xhtml", "doc_x", "sec_n", 0, quality,
+    )
+    links = resolve_links(
+        body.anchors + notes.anchors,
+        {"ch1.xhtml", "notes.xhtml"},
+        {("notes.xhtml", "fn1"): "blk_n1", ("ch1.xhtml", "r1"): "blk_b1"},
+        {"notes.xhtml"},
+        quality,
+    )
+    by_type = {link.link_type: [] for link in links}
+    for link in links:
+        by_type[link.link_type].append(link)
+    assert len(by_type["footnote_ref"]) == 1
+    assert by_type["footnote_ref"][0].target_block_id == "blk_n1"
+    assert len(by_type["footnote_backref"]) == 1
+    assert by_type["footnote_backref"][0].target_block_id == "blk_b1"
+    external = [link for link in links if link.external_href]
+    assert external and external[0].external_href == "https://example.org"
+    assert external[0].target_block_id is None
+
+
+def test_section_path_follows_toc_tree():
+    toc = [
+        TocNode(
+            title="Book VII", order=0,
+            children=[TocNode(title="Cave", href="text/cave.xhtml", order=1)],
+        ),
+        TocNode(title="Notes", href="text/notes.xhtml", order=2),
+    ]
+    assert section_path_for("text/cave.xhtml", "Cave", toc) == ["Book VII", "Cave"]
+    assert section_path_for("text/notes.xhtml", "Notes", toc) == ["Notes"]
+    assert section_path_for("text/missing.xhtml", "Missing", toc) == ["Missing"]
+
+
+def test_footnote_inside_body_unit_gets_translator_role():
+    # 正文单元里显式标注的脚注块，同样只能是 translator_note，不能混作原文
+    out = extract_blocks(
+        _xhtml('<p>Body text.</p><p epub:type="footnote" id="fn1">A note.</p>'),
+        "ch1.xhtml", "doc_x", "sec_x", 0, ImportQualityReport(),
+    )
+    roles = {b.text: b.source_role.value for b in out.blocks}
+    assert roles["Body text."] == "primary_text"
+    assert roles["A note."] == "translator_note"
+
+
+def test_quality_report_derives_stats_and_flags(importer: EpubImporter):
+    book = importer.parse(ENGLISH)
+    assert book.stats["block_count"] == book.quality.block_count == len(book.blocks)
+    assert book.stats["section_count"] == book.quality.section_count == len(book.sections)
+    assert book.quality.author_resolution == "ok"
+    assert book.quality.index_status == "pending"
+    # 中间事实不进入 API 序列化
+    dumped = book.quality.model_dump()
+    assert "duplicate_entries" not in dumped
+    assert "unknown_note_blocks" not in dumped
+

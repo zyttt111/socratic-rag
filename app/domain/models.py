@@ -37,6 +37,31 @@ class ReadingAnchor(BaseModel):
     selection_end: int | None = None
 
 
+class AuthorRef(BaseModel):
+    """作者维度（spec 6.2）。`key` 为跨书稳定的规范化分组键。"""
+
+    key: str
+    name: str
+    aliases: list[str] = Field(default_factory=list)
+    source: Literal["opf_creator", "user_edited", "fallback"] = "opf_creator"
+
+
+class BookScope(BaseModel):
+    """检索范围（spec 6.2）。空 `document_ids` 表示整个书库。"""
+
+    document_ids: list[str] = Field(default_factory=list)
+    work_ids: list[str] = Field(default_factory=list)
+    author_keys: list[str] = Field(default_factory=list)
+    section_id: str | None = None
+    source_roles: list[SourceRole] = Field(default_factory=lambda: [SourceRole.PRIMARY_TEXT])
+
+    @model_validator(mode="after")
+    def _check_section_scope(self) -> "BookScope":
+        if self.section_id is not None and not self.document_ids:
+            raise ValueError("section_id requires a single document scope")
+        return self
+
+
 class SourceLocator(BaseModel):
     spine_href: str | None = None
     dom_path: str | None = None
@@ -48,12 +73,28 @@ class SourceLocator(BaseModel):
 class Claim(BaseModel):
     text: str
     claim_type: ClaimType
+    frame: Literal["per_author", "comparison", "synthesis"] = "per_author"
+    author_key: str | None = None
     evidence_span_ids: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_author(self) -> "Claim":
+        if self.frame == "per_author" and self.author_key is None:
+            raise ValueError("per_author claim requires author_key")
+        return self
+
+
+class GeneralDiscussion(BaseModel):
+    """用户显式选择一般性讨论时的输出；明确无原文依据，不产生 Citation。"""
+
+    text: str
+    disclaimer: str = "该段为一般性讨论，无当前书库原文依据。"
 
 
 class StudyAnswer(BaseModel):
     status: AnswerStatus
     claims: list[Claim] = Field(default_factory=list)
+    general_discussion: GeneralDiscussion | None = None
     teaching_prompt: str | None = None
     unresolved_issues: list[str] = Field(default_factory=list)
 
@@ -112,6 +153,8 @@ class ImportQualityReport(BaseModel):
     unhandled_html_tags: dict[str, int] = Field(default_factory=dict)
     image_count: int = 0
     table_count: int = 0
+    author_resolution: Literal["ok", "missing", "fallback"] = "ok"
+    note_role_resolution: Literal["ok", "unknown"] = "ok"
     index_status: str = "pending"
     warnings: list[str] = Field(default_factory=list)
 

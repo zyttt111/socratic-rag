@@ -21,8 +21,11 @@ def _summary(book) -> None:  # noqa: ANN001 - ParsedBook
     print(f"document: {book.document_id}  hash: {book.file_hash[:16]}…")
     print(f"title: {book.title}")
     if book.author:
-        print(f"author: {book.author}")
+        print(f"author: {book.author.name}  key: {book.author_key}  source: {book.author.source}")
+        if book.contributors:
+            print(f"contributors: {'; '.join(book.contributors)}")
     print(f"language: {book.language or '-'}   toc_source: {book.toc_source}")
+    print(f"parser_version: {book.parser_version}")
     print(f"sections: {len(book.sections)}  blocks: {len(book.blocks)}  links: {len(book.links)}")
     print("\n目录（缩进表示层级）：")
     for node in book.toc:

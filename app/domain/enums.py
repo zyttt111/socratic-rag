@@ -75,6 +75,7 @@ class StudyMode(StrEnum):
     LOCATE = "locate"
     CLOSE_READ = "close_read"
     SOCRATIC = "socratic"
+    COMPARE = "compare"
 
 
 class RunStatus(StrEnum):

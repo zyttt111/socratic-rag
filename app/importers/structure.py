@@ -19,7 +19,7 @@ from typing import Literal
 from lxml import etree
 
 from app.domain.enums import ImportErrorCode
-from app.importers.base import BookImportError, TocNode
+from app.importers.base import BookImportError, CreatorRef, TocNode
 
 OPF_NS = "http://www.idpf.org/2007/opf"
 DC_NS = "http://purl.org/dc/elements/1.1/"
@@ -51,7 +51,7 @@ class Structure:
     opf_path: str
     opf_dir: str
     title: str | None
-    authors: list[str]
+    creators: list[CreatorRef]
     language: str | None
     rights: str | None
     source_note: str | None
@@ -144,6 +144,36 @@ def _text_of(el: etree._Element | None) -> str | None:
     return value or None
 
 
+def _role_refinements(metadata: etree._Element) -> dict[str, str]:
+    """EPUB3 refinements：`<meta refines="#creator" property="role">aut</meta>`。"""
+    roles: dict[str, str] = {}
+    for meta in metadata.findall(f"{{{OPF_NS}}}meta"):
+        refines = (meta.get("refines") or "").lstrip("#")
+        if refines and meta.get("property") == "role":
+            value = (meta.text or "").strip().lower()
+            if value:
+                roles[refines] = value
+    return roles
+
+
+def _creator_refs(metadata: etree._Element | None) -> list[CreatorRef]:
+    """解析 `dc:creator` 与角色（EPUB2 `opf:role` 或 EPUB3 refinements）。"""
+    if metadata is None:
+        return []
+    refinements = _role_refinements(metadata)
+    creators: list[CreatorRef] = []
+    for el in metadata.findall(f"{{{DC_NS}}}creator"):
+        name = _text_of(el)
+        if not name:
+            continue
+        role = (el.get(f"{{{OPF_NS}}}role") or "").strip().lower() or None
+        element_id = el.get("id")
+        if role is None and element_id and element_id in refinements:
+            role = refinements[element_id]
+        creators.append(CreatorRef(name=name, role=role))
+    return creators
+
+
 def read_opf(read: ReadMember, opf_path: str) -> Structure:
     raw = read(opf_path)
     try:
@@ -156,10 +186,7 @@ def read_opf(read: ReadMember, opf_path: str) -> Structure:
     opf_dir = posixpath.dirname(opf_path)
     metadata = root.find(f".//{{{OPF_NS}}}metadata")
     title = _text_of(metadata.find(f"{{{DC_NS}}}title")) if metadata is not None else None
-    authors = (
-        [t for t in (_text_of(el) for el in metadata.findall(f"{{{DC_NS}}}creator")) if t]
-        if metadata is not None else []
-    )
+    creators = _creator_refs(metadata)
     language = (
         _text_of(metadata.find(f"{{{DC_NS}}}language")) if metadata is not None else None
     )
@@ -220,7 +247,7 @@ def read_opf(read: ReadMember, opf_path: str) -> Structure:
         opf_path=opf_path,
         opf_dir=opf_dir,
         title=title,
-        authors=authors,
+        creators=creators,
         language=language,
         rights=rights,
         source_note=source_note,
