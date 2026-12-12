@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.0  
+> 文档状态：开发基线 v1.1（2026-12-12）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -8,6 +8,8 @@
 > 项目代号：`philosophy-reader`（可替换，但全仓库统一）
 
 本文档同时承担四种职责：产品需求文档、技术架构文档、模块开发契约、四周实施计划。开发时应以本文档中的 **P0 范围、核心数据不变量、工具契约和验收标准** 为准，避免在实现过程中扩张为通用聊天平台。
+
+**v1.1 变更（2026-12-12）**：在 v1.0 基线之上补充四项产品需求——跨会话阅读位置、书内证据问答、按作者的多书对比、书籍删除契约；新增 `AuthorRef`、`BookScope`、作者归属校验、`compare` 教学策略与显式一般性讨论。决策记录见附录 A.5。P0 边界不变：四周、单用户、本地优先、原文坐标与证据门禁不可绕过。
 
 ## 0. 如何结合 Claude 使用本文档
 
@@ -62,6 +64,11 @@
 
 构建一个本地启动的哲学原著精读 Agent。用户导入 EPUB 或非 DRM MOBI 文件，系统建立保留章节、段落、注释和文本坐标的本地书库。用户在阅读器中选中文本或段落并提问，Agent 通过受控工具检索真实证据，完成文本定位、连续句读、概念解释和理解检查。所有直接引文都可点击跳回原文，概念卡与学习记忆带来源、验证状态和撤销能力。
 
+v1.1 同时支持两种入口：
+
+1. **阅读模式**：选定一本书，从当前 Anchor 继续句读，阅读位置跨会话保存；
+2. **会话模式**：不选择书籍，直接在整个书库范围内提问；跨作者问题按作者分别检索、分别引用，再做有证据边界的综合。用户也可显式选择“一般性讨论”，该结论标注为无原文依据，不产生直接引文。
+
 ### 1.3 四周后的核心演示
 
 必须能够完整演示以下流程：
@@ -82,9 +89,23 @@
 → 恢复原书、当前位置、概念卡和学习记录
 ```
 
+v1.1 补充演示：
+
+```text
+→ 不选择任何书，直接问“柏拉图与庄子如何理解本体论？”
+→ 系统按作者分别检索，分别给出原文证据与章节位置
+→ 综合比较区域只使用已收集证据，并说明每位作者的依据范围
+→ 用户点名但书库没有的作者，明确拒答该维度并建议上传
+→ 证据不足时，用户可显式选择“转为一般性讨论（无原文依据）”
+→ 关闭浏览器后再次打开，回到该书最近阅读位置
+→ 删除一本书，确认派生索引与悬空证据被清理，已确认记忆不被静默删除
+```
+
 ### 1.4 一句话技术定位
 
 > Canonical Book Store＋Evidence-Constrained Agent Loop＋Verified Learning Memory，而不是普通 Chunk RAG。
+
+v1.1 起，**作者**是跨书对比的稳定维度；**哲学立场**先作为检索过滤与展示标签，不单独建模为实体。单书精读与跨书对比共用同一套 Block／Span 证据机制。
 
 ---
 
@@ -100,6 +121,8 @@
 | 来源身份混淆 | 原文、译者注、研究和 AI 混入同一回答 | 所有证据与回答声明 `source_role` 和 `claim_type` |
 | 幻觉进入记忆 | 自动保存所有 AI 输出 | 记忆提案、证据检查、用户确认、撤销与替代机制 |
 | 无证据仍作答 | Prompt 没有强制停止条件 | 证据门禁、有限重试、明确 `insufficient_evidence` |
+| 跨书对比失据 | 单书锚点无法同时检索多本，模型混用作者 | `BookScope` 多文档检索＋按作者分组证据＋作者归属校验 |
+| 无原文依据的“综合” | 模型用训练记忆补全哲学史 | 只允许显式“一般性讨论”，标注无原文依据，不进入 Claim 引文区域 |
 
 ### 2.1 必须承认的边界
 
@@ -120,12 +143,12 @@
 | 本地书库 | 导入 EPUB；通过 Calibre 转换非 DRM MOBI；文件去重；解析状态与错误报告 |
 | 文本结构 | 作品、版本、文档、章节、段落、文本坐标；目录与阅读顺序 |
 | 阅读器 | 目录、正文、当前段落、选中文本、前后导航、证据高亮 |
-| 检索 | 关键词检索、向量检索、混合排序、按文档／章节过滤 |
+| 检索 | 关键词检索、向量检索、混合排序；按 `BookScope` 支持单书或书库范围；按作品／作者／章节／来源身份过滤 |
 | Agent Loop | 有限步数、工具调用、结构化事件、超时、取消、错误处理 |
 | LangGraph | 学习流程状态图、证据门禁、有限重试、人工确认节点 |
-| 证据回答 | 文本定位、段落精读、概念解释；引文由后端渲染；无证据拒答 |
-| 教学 | `locate`、`close_read`、`socratic` 三种模式；分级提示 |
-| 记忆 | 概念卡、用户复述、未决问题；提案、确认、拒绝、撤销、导出 |
+| 证据回答 | 文本定位、段落精读、概念解释；引文由后端渲染；无证据拒答；显式一般性讨论 |
+| 教学 | `locate`、`close_read`、`socratic` 三种单书模式；`compare` 跨作者模式；分级提示 |
+| 记忆 | 概念卡、用户复述、未决问题；提案、确认、拒绝、撤销、导出；阅读位置跨会话恢复 |
 | 前后端 | 书库页、三栏阅读学习页、记忆页、设置页、运行状态展示 |
 | 可观测性 | 本地事件日志，记录模型、工具、证据、错误、Token／延迟（可获取时） |
 | 质量 | 单元测试、集成测试、黄金问题集、直接 LLM／朴素 RAG 基线、最终验收报告 |
@@ -137,6 +160,7 @@
 - Markdown／Anki 复习导出；
 - 更精细的学习掌握度；
 - 同作品第二版本的简单段落对照；
+- 基于标签的哲学立场筛选与展示（P0 先做作者维度；立场标签是 P1 增量）；
 - 本地 Embedding 与本地 LLM 的额外适配。
 
 ### 3.3 明确不做
@@ -149,7 +173,9 @@
 - 通用网页搜索和自动抓取学术资料；
 - 自动学术标准页码推断；
 - 大型知识图谱、复杂论证图编辑器；
-- 移动端和桌面安装包。
+- 移动端和桌面安装包；
+- 把“哲学立场”建设为独立实体并自动推断作者归属；
+- 未经用户显式选择就把无原文依据的综合分析伪装成原文结论。
 
 ### 3.4 延期时的砍功能顺序
 
@@ -162,7 +188,7 @@
 5. 第二版本对照；
 6. 高级 UI 动画与美化。
 
-不得砍：真实引文机制、文本坐标、证据门禁、记忆确认、核心测试和端到端演示。
+不得砍：真实引文机制、文本坐标、证据门禁、作者归属校验、记忆确认、核心测试和端到端演示。
 
 ### 3.5 最终验收门槛
 
@@ -173,6 +199,10 @@
 - [ ] 自动测试证明：模型伪造 `span_id` 时不会输出引文。
 - [ ] 自动测试证明：证据不足时系统返回明确的不可定位状态。
 - [ ] 连续句读能够读取前后段，而不是只读取孤立 Chunk。
+- [ ] 关闭并重新打开浏览器后，回到该书最近阅读位置。
+- [ ] 不选择书籍也能发起会话；跨作者问题按作者分别给出原文证据，并明确标出缺失作者。
+- [ ] `compare` 模式的综合结论只引用已收集证据；一般性讨论必须显式选择且不产生直接引文。
+- [ ] 删除一本书后，其派生索引被清理，悬空证据不得再被召回；已确认记忆不被静默删除。
 - [ ] 重启后会话、当前位置和已确认记忆仍在。
 - [ ] 未确认的 AI 概念卡不会作为已验证事实召回。
 - [ ] 黄金问题集和基线脚本可重复运行，报告不编造结果。
@@ -197,14 +227,21 @@
 7. 作为学习者，我希望保存自己的理解与误解，而不是让 AI 的输出覆盖我的笔记。
 8. 作为学习者，我希望查看、修改、拒绝和删除 AI 建议保存的记忆。
 9. 作为开发者，我希望看到每次工具调用和失败原因，从而调试 Agent，而非只看到最终回答。
+10. 作为学习者，我希望关闭浏览器后下次打开能回到上次读到的段落，而不是重新定位。
+11. 作为学习者，我希望能就“本体论”这类问题同时比较柏拉图、庄子等多个作者，每个作者都给出原文依据，并清楚区分“某人认为”和“我的综合”。
+12. 作为学习者，我希望书库没有的作者被明确告知，而不是被模型用训练记忆替其发言；需要无原文的讨论时，我也可以显式选择一般性讨论。
+13. 作为学习者，我希望删除一本书时知道哪些派生数据会被清理，并且不会误删我确认过的记忆。
 
-### 4.3 三类问题必须走不同策略
+### 4.3 四类问题走不同策略
 
 | 模式 | 用户问题示例 | 主要目标 |
 |---|---|---|
 | `locate` | “这个概念在哪里被定义？” | 找到候选位置，展示原文和判定依据 |
 | `close_read` | “逐句解释当前段，再继续下一段。” | 保留连续上下文，逐句释义和论证提示 |
 | `socratic` | “先别给答案，根据我的理解追问。” | 评估用户回答，分级提示，记录误解 |
+| `compare` | “柏拉图与庄子如何理解本体论？区别在哪？” | 按作者分别检索与引用，再做有证据边界的综合 |
+
+`compare` 的默认对比单位是**作者**；作品是二级维度。立场标签只用于筛选与展示，不自动推断作者归属。
 
 ---
 
@@ -383,7 +420,7 @@ philosophy-reader/
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class SourceRole(StrEnum):
@@ -424,6 +461,29 @@ class ReadingAnchor(BaseModel):
     selection_end: int | None = None
 
 
+class AuthorRef(BaseModel):
+    """作者维度。`key` 为规范化分组键；`name` 为展示名。"""
+    key: str                      # 如 "plato"、"zhuangzi"；同一作者的不同作品共享
+    name: str
+    aliases: list[str] = []
+    source: Literal["opf_creator", "user_edited", "fallback"] = "opf_creator"
+
+
+class BookScope(BaseModel):
+    """检索范围。单书模式长度 1；书库模式为空（表示全部 ready 文档）。"""
+    document_ids: list[str] = []          # 空表示整个书库
+    work_ids: list[str] = []              # 可选：限定作品
+    author_keys: list[str] = []           # 可选：限定作者
+    section_id: str | None = None         # 单书内的章节过滤
+    source_roles: list[SourceRole] = [SourceRole.PRIMARY_TEXT]
+
+    @model_validator(mode="after")
+    def _check_exclusive(self) -> "BookScope":
+        if self.section_id is not None and not self.document_ids:
+            raise ValueError("section_id requires a single document scope")
+        return self
+
+
 class SourceLocator(BaseModel):
     spine_href: str | None = None
     dom_path: str | None = None
@@ -437,12 +497,27 @@ class Claim(BaseModel):
     claim_type: Literal[
         "textual_fact", "commentator_view", "ai_interpretation", "open_question"
     ]
+    frame: Literal["per_author", "comparison", "synthesis"] = "per_author"
+    author_key: str | None = None         # frame=per_author 时必填
     evidence_span_ids: list[str]
+
+    @model_validator(mode="after")
+    def _check_author(self) -> "Claim":
+        if self.frame == "per_author" and self.author_key is None:
+            raise ValueError("per_author claim requires author_key")
+        return self
+
+
+class GeneralDiscussion(BaseModel):
+    """用户显式选择“一般性讨论”时的输出：明确无原文依据，不进入 citations。"""
+    text: str
+    disclaimer: str = "该段为一般性讨论，无当前书库原文依据。"
 
 
 class StudyAnswer(BaseModel):
     status: Literal["answered", "insufficient_evidence", "needs_user_input"]
     claims: list[Claim]
+    general_discussion: GeneralDiscussion | None = None
     teaching_prompt: str | None = None
     unresolved_issues: list[str] = []
 ```
@@ -451,30 +526,52 @@ class StudyAnswer(BaseModel):
 
 | 表 | 关键字段 | 职责 |
 |---|---|---|
-| `works` | `id,title,author,language` | 抽象作品 |
+| `works` | `id,title,author,author_id,author_key,language` | 抽象作品；`author_id` 关联 `authors`，`author_key` 为规范化键（可空，缺失时仅按作者名分组） |
+| `authors` | `id,canonical_name,aliases_json,status` | 作者规范实体；用于跨书对比的分组键与归属校验 |
 | `editions` | `id,work_id,translator,publisher,pub_date,isbn,language,citation_scheme` | 具体版本 |
-| `documents` | `id,edition_id,file_hash,file_format,source_path,parser_version,conversion_chain,status` | 上传文件及解析状态 |
+| `documents` | `id,edition_id,file_hash,file_format,source_path,parser_version,conversion_chain,status,toc_json` | 上传文件及解析状态；`toc_json` 保存完整目录树（见 7.2） |
 | `sections` | `id,document_id,parent_id,title,reading_order,source_href` | 目录树与章节 |
-| `blocks` | `id,section_id,text,text_hash,reading_order,block_type,source_locator_json` | 稳定文本块 |
-| `block_links` | `id,source_block_id,target_block_id,link_type` | 脚注、尾注和内部引用 |
+| `blocks` | `id,section_id,text,text_hash,reading_order,block_type,source_role,source_locator_json` | 稳定文本块；`source_role` 供证据过滤 |
+| `block_links` | `id,source_block_id,target_block_id,link_type` | 脚注、尾注和内部引用；外部链接不入库 |
 | `spans` | `id,block_id,start,end,quote_hash,source_role,created_by_run_id` | 可复用证据坐标 |
+| `reading_positions` | `id,document_id,section_id,block_id,selection_start,selection_end,pinned,updated_at` | 当前阅读位置，每本书一行，覆盖写 |
 | `concepts` | `id,work_id,canonical_name,aliases_json,status` | 概念主体 |
 | `concept_mentions` | `id,concept_id,span_id,mention_kind,verification_status` | 概念出现、定义或限定 |
-| `study_sessions` | `id,user_anchor_json,mode,created_at,updated_at` | 学习会话 |
+| `study_sessions` | `id,user_anchor_json,scope_json,mode,created_at,updated_at` | 学习会话；`scope_json` 保存 `BookScope` |
 | `study_runs` | `id,session_id,status,model_name,prompt_version,started_at,ended_at,error_code` | 一次 Agent 执行 |
 | `agent_events` | `id,run_id,sequence,event_type,payload_json,created_at` | 有序事件日志 |
 | `memory_proposals` | `id,run_id,memory_type,payload_json,evidence_json,status` | 待确认记忆 |
 | `memories` | `id,memory_type,status,payload_json,evidence_json,supersedes_id,created_at,updated_at` | 正式记忆 |
 | `review_items` | `id,memory_id,due_at,state_json` | 可选复习项 |
+| `document_tags` | `id,document_id,tag_type,label,source,created_at` | 立场等标签（P1）；`source` 为 `user`／`imported`／`ai_proposed`，AI 标签不自动生效 |
+
+**立场标签策略（v1.1）**：哲学立场先以标签存在（`tag_type=stance`），只用于检索过滤与 UI 展示；不要求每本书都有，也不自动由模型推断。标签不参与原文引用权，不能被当作证据。
+
+**作者维度（v1.1）**：`compare` 按作者分组。`author_key` 由导入时的 `AuthorRef` 规范化；若一本书未解析出作者，则按导入文件名派生占位键并在质量报告中警告，不静默失败。译者、编者等非作者贡献者不写入 `author_key`。
+
+#### 章节标题链（v1.1）
+
+`sections` 按 Spine 平铺，`Section.parent_id` 默认 `None`；TOC 的分组节点（例如英文 Fixture 的 "Book VII"）只存在于 `documents.toc_json`。因此 `section_path` 是**沿 TOC 推导的展示路径**，不是数据库父链：
+
+1. 在 `toc_json` 中查找指向该 Section `source_href` 的节点；
+2. 输出从根到该节点的标题链（分组节点标题也包含）；
+3. 找不到对应 TOC 节点时，退回 `[section.title]` 并在 `retrieval_notes` 标注 `section_path_source=flat`。
+
+这条规则同时适用于 Block API、EvidenceItem 与 Citation，避免各处自行拼接导致路径漂移。
 
 ### 6.4 必须写成测试的数据不变量
 
 - `0 <= span.start < span.end <= len(block.text)`。
-- `sha256(block.text[span.start:span.end]) == span.quote_hash`。
 - Block 更新时不得静默保留旧 Span；应使旧 Span 失效并重建索引。
 - 任何 `EvidenceSpan` 必须能解析到唯一 Document 和 Block。
+- `sha256(block.text[span.start:span.end]) == span.quote_hash`（`text_hash`／`quote_hash` 字段宽度按 M2 决策调整，见附录 A.5）。
+- `section_path` 由 `toc_json` 推导，任何处不得用 `sections.parent_id` 自行拼出不一致的路径。
 - `printed_page` 和 `canonical_reference` 没有来源时保持 `null`。
 - 向量索引删除后，书籍、原文和证据仍可完整使用。
+- 每条 `EvidenceItem` 必须携带可解析的 `document_id` 与 `author_key`（作者缺失时为空字符串并附警告，不得编造）。
+- `compare` 模式中，`frame=per_author` 的 Claim 只能引用同一 `author_key` 的证据；`frame=synthesis`／`comparison` 的综合 Claim 被引用的作者集合必须是已检索作者集合的子集。
+- `reading_positions` 的 `block_id` 必须属于对应 `document_id`；Block 失效时位置标记为 stale，不得静默跳回书首。
+- 删除 Document 后，其 Sections／Blocks／Spans／BlockLinks／阅读位置与派生索引必须不可再被检索；记忆中的悬空证据标记为 `evidence_stale`，记忆本体不被静默删除。
 - `memory_proposals.status != approved` 时，不进入已验证记忆检索。
 - AI 解释不能覆盖原文；用户笔记不能覆盖 AI 原始输出，应形成修订记录。
 
@@ -507,7 +604,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from app.domain.enums import BlockType
+from app.domain.enums import BlockType, SourceRole
 
 
 class BookImportError(Exception):
@@ -536,9 +633,10 @@ class ParsedBlock(BaseModel):
     section_id: str
     reading_order: int
     block_type: BlockType
+    source_role: SourceRole       # M2 起产出：primary_text / translator_note 等
     text: str
     text_hash: str
-    source_locator: dict           # spine_href / dom_path / xpath
+    source_locator: dict           # spine_href / dom_path / xpath / element_id
 
 
 class ParsedLink(BaseModel):
@@ -547,14 +645,18 @@ class ParsedLink(BaseModel):
     target_spine_href: str | None = None   # 外部链接为 None
     target_fragment: str | None = None
     target_block_id: str | None = None
-    link_type: str                 # footnote / reference / external
+    link_type: Literal["footnote", "footnote_ref", "footnote_backref", "reference"]
+    external_href: str | None = None       # link_type=reference 且指向外部时为原始 URL
 
 
 class ParsedBook(BaseModel):
     document_id: str               # 由文件 SHA-256 派生，可复现
     file_hash: str
+    parser_version: str            # 例如 "epub-m2/1"，写入 documents.parser_version
     title: str
-    author: str | None = None
+    author: AuthorRef | None = None
+    author_key: str               # 非空；缺失作者时为 fallback 键
+    contributors: list[str] = []  # 译者/编者等，不进入 author_key
     language: str | None = None
     rights: str | None = None
     source_note: str | None = None
@@ -573,13 +675,18 @@ class BookImporter(Protocol):
     def parse(self, path: Path) -> ParsedBook: ...
 ```
 
-M1 的两条建模约定：
+M1／M2 的建模约定：
 
-- `sections` 按 Spine 平铺；TOC 中的分组节点（如仅有标题、无 href 的"Book VII"）只存在于
-  `toc` 树。M3 持久化前必须在 spec 6.3 明确：目录树存 `toc_json`，还是把分组节点也建成
-  `sections`（后者需要解决 `(document_id, reading_order)` 唯一约束）。
-- Block ID 由 `sha256(document_id + spine_href + dom_path + text_hash)` 取前 32 位十六进制；
+- `sections` 按 Spine 平铺；TOC 中的分组节点（如仅有标题、无 href 的 "Book VII"）只存在于
+  `toc` 树，整树在 M3 写入 `documents.toc_json`；`sections` 不建分组行，避免破坏
+  `(document_id, reading_order)` 唯一约束。
+- Block ID 由 `sha256(document_id + spine_href + dom_path + text_hash)` 取前 16 位十六进制；
   `document_id` 由源文件 SHA-256 派生，因此同一文件重复导入得到相同 ID。
+- `source_role` 在 Block 级确定、Span 级继承；正文默认 `primary_text`；注释 Block
+  （notes-like 单元，或正文单元内 `epub:type=footnote/endnote` 的块）默认
+  `translator_note`。无法判定的注释写入质量报告警告，不猜测为 `primary_text`。
+- 外部链接只记录在 `ParsedLink.external_href`，不写 `block_links`（该表 `target_block_id` 为 NOT NULL）。
+- 脚注方向拆为 `footnote_ref`（正文指向注释）与 `footnote_backref`（注释回链正文）。
 
 MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路径；真正的书籍结构解析只能由 EPUB Importer 负责，避免两套正文逻辑。
 
@@ -587,17 +694,23 @@ MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路
 
 1. 计算源文件 SHA-256；相同文件直接返回已有 Document，不重复导入。
 2. 校验 ZIP 结构，防止路径穿越和异常大文件。
-3. 读取 Container、OPF、Spine、Manifest、Nav／NCX。
-4. 按 Spine 确定正文阅读顺序，目录顺序与阅读顺序分别保存。
+3. 读取 Container、OPF、Spine、Manifest、Nav／NCX；从 `dc:creator` 解析作者并生成
+   `AuthorRef`（`role=aut` 或未标注角色的 creator 视为作者；`trl`／`edt` 等进入
+   `contributors`）。
+4. 按 Spine 确定正文阅读顺序，目录顺序与阅读顺序分别保存；完整 TOC 树保留在
+   `ParsedBook.toc`，M3 写入 `documents.toc_json`。
 5. 逐 XHTML 提取标题、正文段、引用、注释、表格。
-6. 为每个 Block 保存 `spine_href`、可重建的 DOM 路径和顺序。
-7. 解析内部链接，尽量建立正文与脚注／尾注关系。
-8. 执行保守文本规范化：合并明确空白，不随意删字、不改标点、不做繁简转换。
+6. 为每个 Block 保存 `spine_href`、可重建的 DOM 路径、顺序与 `source_role`。
+7. 解析内部链接，尽量建立正文与脚注／尾注关系；区分 `footnote_ref` 与 `footnote_backref`，
+   外部链接只记录 URL。
+8. 执行保守文本规范化：合并明确空白，不随意删字、不改标点、不做繁简转换；
+   规范化规则版本写入 `parser_version`。
 9. 计算 Block 文本哈希，写入 Canonical Store。
     - Block ID 由 `sha256(document_id + spine_href + dom_path + text_hash)` 派生并截断，
       保证同一输入可复现；重复导入同一文件时命中已有 Document，不重新分配 ID。
 10. 建立 FTS 和向量索引；索引失败不应破坏已解析正文。
 11. 输出解析质量报告，进入 `ready` 或带警告的 `ready`。
+12. 记录可供跨作者检索的元数据：`author_key`、`source_role`、`section_path` 来源。
 
 ### 7.4 解析质量报告
 
@@ -612,10 +725,20 @@ MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路
   "unhandled_html_tags": {},
   "image_count": 0,
   "table_count": 0,
+  "author_resolution": "ok",
+  "note_role_resolution": "ok",
   "index_status": "pending",
   "warnings": []
 }
 ```
+
+v1.1 新增字段：
+
+- `author_resolution`：`ok`／`missing`／`fallback`；`fallback` 时必须同时出现在 `warnings`。
+- `note_role_resolution`：`ok`／`unknown`；注释单元无法判定 `source_role` 时记 `unknown`，
+  不得静默标成 `primary_text`。
+- `index_status` 是 `indexing` 阶段的单一状态；如未来同时跟踪 FTS 与向量，拆成
+  `exact_index_status`／`semantic_index_status`，不得用一个“ready”掩盖另一路失败。
 
 报告中的数值必须来自实际解析，不使用占位数字冒充结果。
 
@@ -636,6 +759,39 @@ MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路
 - 原文不会被简单拼接为一个失去结构的大字符串。
 - 解析报告可从前端查看。
 - MOBI 未配置 Calibre 时返回可操作错误，不影响其他功能。
+- 每本书的 `author_key` 可复现；作者缺失时有明确警告，不静默失败（v1.1）。
+- `source_role` 在正文与注释两类 Block 上可区分（v1.1）。
+- 删除一本书后，派生数据与索引可清理，悬空证据不再被检索（v1.1，见 7.7）。
+
+### 7.7 删除契约（v1.1）
+
+删除是**用户显式操作**，必须二次确认；默认只删除派生数据，是否删除源文件单独选择。
+
+```text
+DELETE /api/v1/documents/{document_id}?delete_source=false
+```
+
+执行顺序（任一步失败都要可诊断）：
+
+1. 标记 Document 为 `deleting`，立即从检索范围中排除；
+2. 删除向量索引目录与该文档的 FTS 行；
+3. 数据库内删除 Document；`sections`／`blocks`／`spans`／`block_links`／
+   `reading_positions` 通过外键级联清理；
+4. 将记忆中引用已删 Span 的证据标记为 `evidence_stale`；**不物理删除记忆**，
+   保留审计并由用户显式清理；
+5. 若 `delete_source=true`，最后删除 `data/originals/` 中对应文件；
+6. 清理失败要返回部分完成状态与可定位日志编号，不能声称全部成功。
+
+删除不存在的文档返回 `DOCUMENT_NOT_FOUND`；已进入 `deleting` 的文档重复删除为幂等成功。
+
+### 7.8 阅读位置保存与恢复（v1.1）
+
+- 位置按 `document_id` 唯一，覆盖写；保存 `section_id`、`block_id`、选区与 `pinned`。
+- 保存时机由前端防抖触发（滚动停止、Block 点击、选区提交），后端不信任 Offset，
+  只接受现有 Block 内的合法偏移。
+- 恢复顺序：显式 Anchor → 该书最近位置 → 第一章第一个正文 Block。
+- Block 已不存在或不属于该书时返回 `POSITION_STALE`，前端提示重新定位，禁止静默跳书首。
+- 位置属于高频操作数据，不进入记忆召回、不参与证据门禁。
 
 ---
 
@@ -646,28 +802,34 @@ MOBI Importer 的职责只是安全调用转换器并返回转换后的 EPUB 路
 每次检索根据任务组合四路信息：
 
 ```text
-A. 当前阅读锚点：当前段、邻段、章节标题链
+A. 当前阅读锚点：当前段、邻段、章节标题链（阅读模式下必有；会话模式可为空）
 B. 精确检索：术语、别名、原词、短句
 C. 语义检索：寻找不同措辞的相关段落
-D. 结构过滤：作品、版本、章节、Block 类型、来源身份
+D. 结构过滤：范围（单书／书库）、作者、作品、章节、Block 类型、来源身份
 ```
 
-向量检索只负责候选召回，不直接拥有最终引用权。所有候选必须回到 Block 和 Span。
+v1.1 起，检索的输入单位是 `BookScope` 而不是单一 `document_id`：单书阅读时范围为长度 1，
+跨作者对比时范围为整个书库（或作者集合）。向量检索只负责候选召回，不直接拥有最终引用权。
+所有候选必须回到 Block 和 Span。
+
+作者维度的实现方式是**元数据冗余**：FTS 影子表与向量记录除 `block_id` 外，冗余保存
+`document_id`、`section_id`、`author_key`、`source_role`（或由 `block_id` 反查）。
+跨书检索按 `author_key` 分组，而不是在生成阶段让模型自行“分配作者”。
 
 ### 8.2 Hybrid Retriever 输入输出
 
 ```python
 class RetrievalQuery(BaseModel):
     query: str
-    document_id: str
-    section_id: str | None = None
-    source_roles: list[SourceRole] = [SourceRole.PRIMARY_TEXT]
+    scope: BookScope              # 取代单一 document_id，定义见 6.2
     limit: int = 8
 
 
 class RetrievalHit(BaseModel):
     block_id: str
     span_id: str | None = None   # 见下方说明
+    document_id: str
+    author_key: str              # 作者缺失时为空字符串（不得编造）
     match_start: int | None = None  # 精确命中在 Block 文本中的字符区间
     match_end: int | None = None
     section_path: list[str]
@@ -679,6 +841,10 @@ class RetrievalHit(BaseModel):
 `span_id` 在检索阶段可以为 `None`：M6 精确命中可先生成候选区间，M7 语义命中默认整 Block；
 真正被回答引用的 Span 由 CitationRenderer 持久化。若实现选择"命中即建 Span"，则在此处回填 ID。
 无论采用哪种方式，`exact_text` 都只能由 Repository 按坐标生成，不来自检索结果或模型。
+
+`BookScope` 为空 `document_ids` 时检索整个书库；实现必须先由 Repository 解析范围
+（`document_ids` 为空 → 取全部 `ready` 文档），再把确定的 ID 列表送入 FTS／向量层，
+禁止检索层自行猜测范围。范围为空（书库无可用文档）返回 `NO_EVIDENCE`，不是错误。
 
 第一版使用 Reciprocal Rank Fusion 合并两路排序，避免直接比较 FTS 分数与向量距离。`rrf_k`、两路权重和召回数量写入配置，不散落为魔法数字。
 
@@ -702,6 +868,8 @@ class RetrievalHit(BaseModel):
 class EvidenceItem(BaseModel):
     span_id: str
     document_id: str
+    author_key: str               # 作者缺失时为空字符串
+    work_title: str
     section_path: list[str]
     block_id: str
     start: int
@@ -710,15 +878,27 @@ class EvidenceItem(BaseModel):
     source_role: SourceRole
 
 
+class EvidenceGroup(BaseModel):
+    """v1.1：按作者分组的证据。单书模式只有一个组。"""
+    author_key: str
+    author_name: str
+    work_ids: list[str]
+    items: list[EvidenceItem]
+    coverage: Literal["found", "not_in_library", "no_relevant_passage"] = "found"
+
+
 class EvidencePacket(BaseModel):
     anchor: ReadingAnchor | None
-    items: list[EvidenceItem]
+    scope: BookScope
+    groups: list[EvidenceGroup] = []
     section_context: list[str]
     retrieval_notes: list[str]
     truncated: bool = False
 ```
 
 `exact_text` 只能由 Repository 根据坐标生成，LLM 不得构造或修改。
+`coverage=not_in_library` 表示用户点名了该作者，但书库没有其作品；此时该组 `items` 必须为空，
+Agent 只能告知缺失并建议上传，不得借用其他作者证据代答。
 
 ### 8.5 证据充分性的最低规则
 
@@ -730,6 +910,25 @@ class EvidencePacket(BaseModel):
 - 检索结果与用户指定作品不一致；
 - 模型引用了 EvidencePacket 之外的 Span；
 - 证据只支持“概念被使用”，却声称“概念在此被定义”。
+
+v1.1 跨作者补充规则：
+
+- `compare` 模式下，每个 `coverage=found` 的作者至少要有 1 条证据，才可生成该作者的
+  `frame=per_author` Claim；没有证据的作者只能声明“未在当前书库找到相关段落”。
+- `frame=synthesis`／`comparison` 的 Claim 被引用作者集合必须是 EvidencePacket 中
+  `coverage=found` 作者集合的子集；不得引入未检索作者。
+- 不同作者、不同版本的段落不能拼接成一句“共同原文”；综合只能使用已返回的 `span_id`。
+- 仅凭语义相似不能生成“某作者认为……”的确定性陈述，必须有该 Block 的原文语境支持。
+
+### 8.6 一般性讨论（v1.1）
+
+- 只在用户**显式选择**“转为一般性讨论”时启用，不由模型自行切换。
+- 一般性讨论内容写入 `StudyAnswer.general_discussion`，`status` 仍为 `insufficient_evidence`
+  或 `answered` 由 Run 状态决定，但必须带 `disclaimer`。
+- 一般性讨论不产生 Citation、不写 Claim 的 `evidence_span_ids`、不进入证据卡片与记忆提案的
+  证据引用。
+- 用户可以基于一般性讨论继续追问，但追问不能把“无依据”内容升级为 `textual_fact`。
+- 服务端事件与最终 Payload 必须保留 `discussion_mode=true` 标记，导出与 UI 不能隐藏。
 
 ---
 
@@ -801,6 +1000,10 @@ SPAN_NOT_FOUND
 SPAN_INTEGRITY_ERROR
 NO_EVIDENCE
 INDEX_NOT_READY
+DOCUMENT_NOT_FOUND
+DOCUMENT_DELETING
+POSITION_STALE
+AUTHOR_NOT_IN_LIBRARY
 PROVIDER_UNAVAILABLE
 TIMEOUT
 CANCELLED
@@ -899,7 +1102,10 @@ run.cancelled
 
 ### 10.1 通用约束
 
-- 所有检索工具必须带 `document_id`，除非 `resolve_reading_context` 正在消歧。
+- P0 检索工具使用 `BookScope`：单书阅读时为长度 1 的 `document_ids`；会话模式可为空表示书库。
+  只有 `resolve_reading_context` 在消歧时不要求范围。
+- 会话模式（无 Anchor）允许调用书库范围检索；但 `read_neighbors` 仍必须给出具体 Block，
+  不能对“整个书库”做邻段扩张。
 - 工具返回的数据库引文均为原文；模型不能修改后仍标为直接引文。
 - 默认 `limit <= 10`，`max_chars` 有上限，防止上下文爆炸。
 - 除 `propose_memory_write` 外，P0 Agent 工具均无业务副作用。
@@ -922,11 +1128,13 @@ run.cancelled
 行为优先级：
 
 1. 使用前端显式提交的 Anchor；
-2. 使用 Session 最近一次有效 Anchor；
-3. 若用户问题包含可唯一识别的书名和位置，则检索确认；
-4. 仍不唯一则返回 `CONTEXT_REQUIRED` 和候选，不猜测。
+2. 若会话未提供 Anchor 且模式为 `compare`／会话模式，返回 `resolved_scope`（书库范围）与
+   `resolved_anchor=null`，不强制选书；
+3. 阅读模式下使用 `reading_positions` 中该书最近位置；
+4. 若用户问题包含可唯一识别的书名和位置，则检索确认；
+5. 仍不唯一则返回 `CONTEXT_REQUIRED` 和候选，不猜测。
 
-输出：`resolved_anchor`、候选列表或缺失字段。
+输出：`resolved_anchor`、`resolved_scope`、候选列表或缺失字段。
 
 ### 10.3 `search_exact`
 
@@ -934,20 +1142,21 @@ run.cancelled
 
 ```json
 {
-  "document_id": "doc_x",
+  "scope": {"document_ids": ["doc_x"], "author_keys": [], "source_roles": ["primary_text"]},
   "query": "先验",
-  "section_id": null,
   "limit": 10
 }
 ```
 
-输出：匹配 Span、章节路径、Block 类型、匹配排名。匹配文本由后端截取。
+输出：匹配 Span、`document_id`、`author_key`、章节路径、Block 类型、匹配排名。匹配文本由后端截取。
+章节过滤通过 `scope.section_id` 表达，不重复放在工具参数外层。
 
-要求：支持用户概念别名；不能只做子串搜索后就宣称是定义。
+要求：支持用户概念别名；不能只做子串搜索后就宣称是定义。跨书范围时，命中结果必须保留
+`author_key`，供上层分组。
 
 ### 10.4 `search_semantic`
 
-输入：与 `search_exact` 类似，可附 `exclude_block_ids`。
+输入：与 `search_exact` 相同，使用 `BookScope`，可附 `exclude_block_ids`。
 
 输出：候选 Span、语义排名、章节路径。索引未就绪时返回 `INDEX_NOT_READY`，由 Agent 决定降级到精确检索。
 
@@ -992,7 +1201,7 @@ run.cancelled
 
 ```json
 {
-  "document_id": "doc_x",
+  "scope": {"document_ids": ["doc_x"]},
   "concept": "先验",
   "aliases": ["transzendental"],
   "mention_kind": "any"
@@ -1001,7 +1210,8 @@ run.cancelled
 
 `mention_kind`：`any / occurrence / definition_candidate / qualification`。
 
-输出：按阅读顺序排列的候选 Mention、证据 Span、判定状态。P0 中 `definition_candidate` 只是候选，不是自动事实。
+输出：按阅读顺序排列的候选 Mention、证据 Span、`author_key`、判定状态。P0 中
+`definition_candidate` 只是候选，不是自动事实。
 
 ### 10.8 `get_learner_memory`
 
@@ -1062,12 +1272,15 @@ class StudyState(TypedDict, total=False):
     run_id: str
     session_id: str
     user_query: str
-    mode: Literal["locate", "close_read", "socratic"]
+    mode: Literal["locate", "close_read", "socratic", "compare"]
     anchor: ReadingAnchor | None
+    scope: BookScope
+    requested_authors: list[str]
     evidence: list[EvidencePacket]
     learner_context: dict
     agent_draft: dict
     answer: StudyAnswer | None
+    discussion_mode: bool
     validation_errors: list[str]
     retry_count: int
     memory_proposal_ids: list[str]
@@ -1080,8 +1293,12 @@ class StudyState(TypedDict, total=False):
 START
 → classify_intent
 → resolve_context
-   ├─ 缺少上下文 → ask_user → END
+   ├─ 缺少上下文且无法确定范围 → ask_user → END
    └─ 已解决 → load_learner_context
+→ resolve_scope
+   ├─ 阅读模式：单书范围
+   ├─ 会话模式：书库范围
+   └─ compare：按点名作者构造作者集合
 → run_agent_loop
 → collect_evidence
 → evidence_gate
@@ -1097,15 +1314,21 @@ START
 → END
 ```
 
+`compare` 的 `resolve_scope` 额外产出 `requested_authors` 与缺失作者列表；缺失作者不阻断
+其他作者的检索，但必须在最终回答中列出。
+
 ### 11.3 节点职责
 
 - `classify_intent`：可用规则优先，无法判断再用小模型；不要为简单路由多花一次大模型调用。
-- `resolve_context`：调用上下文服务，不依赖模型记忆书名。
+- `resolve_context`：调用上下文服务，不依赖模型记忆书名；会话模式允许 Anchor 为空。
+- `resolve_scope`：把 `BookScope` 解析为确定的 Document／作者集合；不猜测作者。
 - `run_agent_loop`：执行第 9、10 节的有限工具循环。
-- `evidence_gate`：确定性代码检查是否有可用证据，不由模型自我宣布“足够”。
-- `draft_structured_answer`：强制生成 `StudyAnswer`，Claim 只能引用已收集 Span。
-- `validate_answer`：检查 Schema、Span 白名单、Claim 类型和直接引文规则。
-- `apply_teaching_policy`：根据模式决定完整解释、下一问题或提示级别。
+- `evidence_gate`：确定性代码检查是否有可用证据，不由模型自我宣布“足够”；
+  跨作者模式下同时检查每个作者的覆盖状态。
+- `draft_structured_answer`：强制生成 `StudyAnswer`，Claim 只能引用已收集 Span，
+  并带 `frame`／`author_key`。
+- `validate_answer`：检查 Schema、Span 白名单、Claim 类型、作者归属与直接引文规则。
+- `apply_teaching_policy`：根据模式决定完整解释、下一问题、提示级别、分作者对比或一般性讨论。
 - `maybe_propose_memory`：仅在用户要求保存或策略明确建议时执行。
 - `checkpoint`：保存可恢复状态；敏感文本仍只存本地。
 
@@ -1117,14 +1340,18 @@ START
 - `status=answered` 但没有任何证据；
 - 将 `ai_interpretation` 错标为 `textual_fact`；
 - Socratic 模式直接泄露完整答案；
-- 未处理版本冲突。
+- `per_author` Claim 缺少 `author_key` 或引用其他作者证据；
+- 综合 Claim 引用未检索作者的 Span；
+- 版本冲突未处理。
 
 不允许通过修复 Prompt 绕过：
 
 - Span 不存在；
 - Span 哈希错误；
 - 当前书籍没有后续原文；
-- 用户指定的作品与证据作品不同。
+- 用户指定的作品与证据作品不同；
+- 用户点名的作者不在书库；
+- 没有原文依据却把一般性讨论升级为 `textual_fact`。
 
 这些情况必须补充真实检索或明确拒答。
 
@@ -1139,14 +1366,19 @@ START
   "run_id": "run_x",
   "status": "answered",
   "answer_blocks": [],
+  "evidence_groups": [],
   "citations": [],
   "teaching": null,
+  "discussion_mode": false,
+  "missing_authors": [],
   "memory_proposals": [],
   "warnings": []
 }
 ```
 
 `answer_blocks` 是模型解释；`citations` 是后端证据卡片。两者分离，避免把模型字符串当作原文。
+`evidence_groups` 按作者分组（v1.1），单书模式下只有一个组；`missing_authors` 列出点名但
+书库缺失的作者；`discussion_mode=true` 时 `citations` 必须为空。
 
 ### 12.2 CitationRenderer
 
@@ -1169,7 +1401,7 @@ START
 
 前端收到后渲染引文和“跳回原文”按钮。若定位字段为空，UI 显示“电子书内部位置”，不得虚构页码。
 
-### 12.3 三种教学策略
+### 12.3 教学策略
 
 #### `locate`
 
@@ -1206,6 +1438,34 @@ START
 
 每次只提升一级。用户明确说“直接解释”时可退出苏格拉底模式。
 
+#### `compare`（v1.1）
+
+按作者分别讲解，再做有证据边界的综合。默认对比单位是作者，作品是二级维度。
+
+输出顺序：
+
+1. 本次对比涉及的作者与各自证据范围（每本书、版本、章节）；
+2. 逐作者：该作者的相关原文、术语与论证要点，每条带引文；
+3. 缺失信息的作者：明确写出“当前书库没有该作者的作品／未检索到相关段落”，
+   不借用他人证据代答；
+4. 综合比较：只在已收集证据支持的范围内给出异同，并标明“综合”是 AI 解释；
+5. 未决问题与下一步建议（例如上传缺失作者的原著）。
+
+约束：
+
+- 综合不是“共同原文”；不得拼接不同作者的句子。
+- 一个作者有多个作品时，先分别标注作品，再做作者内综合。
+- 若用户点名作者但书库缺失，不阻断其他作者；缺失维度必须显式列出。
+- 用户可显式将某个维度切换为一般性讨论，该段落标注无原文依据。
+
+#### 一般性讨论（跨模式，v1.1）
+
+任何模式下，证据不足时用户都可显式选择“转为一般性讨论”。此时：
+
+- 回答标记 `discussion_mode=true` 与免责声明；
+- 不产生 Citation，不进入 Claim 的证据引用；
+- 前端与导出始终显示该标记，不能伪装为原文结论。
+
 ### 12.4 System Prompt 必备规则
 
 ```text
@@ -1216,6 +1476,9 @@ START
 证据只支持概念被使用时，不得声称它是定义。
 无法确定位置时，明确说明缺少什么，并调用上下文工具或停止。
 在 socratic 模式下遵守当前 hint_level，不提前泄露完整解释。
+跨作者对比时，每位作者的 Claim 只能使用该作者作品的证据；综合必须注明你的解释角色。
+用户点名的作者不在书库时，明确说明缺失，不得替该作者发言。
+一般性讨论必须由用户显式选择，并保持无原文依据的标记。
 记忆写入只能创建提案，不得声称已经永久保存。
 ```
 
@@ -1227,7 +1490,7 @@ START
 
 | 类型 | 内容 | 默认写入方式 |
 |---|---|---|
-| `reading_position` | 最近作品、文档、章节、Block | 确定性自动保存 |
+| `reading_position` | 最近作品、文档、章节、Block（P0 实际存于 `reading_positions` 表） | 确定性自动保存 |
 | `concept_card` | 概念、别名、定义证据、AI 摘要、用户复述 | 提案后确认 |
 | `learner_note` | 用户自己的理解与批注 | 用户显式保存 |
 | `misconception` | 经学习交互观察到的误解及纠正状态 | 提案后确认 |
@@ -1248,6 +1511,9 @@ active → revoked（用户撤销，不再召回）
 ```
 
 不允许物理覆盖旧版本来抹掉历史。导出时可选择仅导出 Active，或包含审计历史。
+
+删除书籍时，记忆中指向已删 Span 的证据标记为 `evidence_stale`，不自动删除记忆本体；
+用户可在记忆页看到“来源已删除”并选择撤销或保留。
 
 ### 13.3 概念卡结构
 
@@ -1323,11 +1589,11 @@ class ConceptCard(BaseModel):
 | GET | `/api/v1/imports/{job_id}` | 阶段、进度、错误、质量报告 |
 | POST | `/api/v1/imports/{job_id}/retry` | 可重试失败任务 |
 | DELETE | `/api/v1/imports/{job_id}` | 请求取消 |
-| GET | `/api/v1/works` | 作品列表 |
+| GET | `/api/v1/works` | 作品列表（可按 `author_key` 过滤） |
 | GET | `/api/v1/documents` | 文档、版本和索引进度 |
 | GET | `/api/v1/documents/{document_id}` | 元数据和质量报告 |
-| PATCH | `/api/v1/documents/{document_id}` | 补充作品／版本元数据 |
-| DELETE | `/api/v1/documents/{document_id}` | 用户确认后删除书及派生数据 |
+| PATCH | `/api/v1/documents/{document_id}` | 补充作品／版本／作者元数据 |
+| DELETE | `/api/v1/documents/{document_id}` | 用户确认后删除；参数 `delete_source=false`，语义见 7.7 |
 | POST | `/api/v1/documents/{document_id}/reindex` | 重建派生索引 |
 
 上传响应：
@@ -1349,7 +1615,8 @@ class ConceptCard(BaseModel):
 | GET | `/api/v1/blocks/{block_id}` | Block 与章节路径 |
 | GET | `/api/v1/blocks/{block_id}/neighbors` | 前后文调试与普通阅读 |
 | GET | `/api/v1/spans/{span_id}` | 精确证据及 Locator |
-| PUT | `/api/v1/documents/{id}/position` | 保存最近阅读位置 |
+| PUT | `/api/v1/documents/{id}/position` | 保存最近阅读位置（见 7.8） |
+| GET | `/api/v1/documents/{id}/position` | 读取最近阅读位置；失效时返回 `POSITION_STALE` |
 
 正文 Block 响应：
 
@@ -1370,36 +1637,48 @@ class ConceptCard(BaseModel):
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/v1/study/sessions` | 创建会话，绑定初始 Anchor 和模式 |
-| GET | `/api/v1/study/sessions/{id}` | 会话、最近 Anchor、消息摘要 |
+| POST | `/api/v1/study/sessions` | 创建会话；绑定初始 Anchor（可空）、`BookScope` 与模式 |
+| GET | `/api/v1/study/sessions/{id}` | 会话、最近 Anchor／Scope、消息摘要 |
 | GET | `/api/v1/study/sessions/{id}/messages` | 历史消息 |
 | POST | `/api/v1/study/runs` | 创建一次学习 Run |
 | GET | `/api/v1/study/runs/{id}` | Run 当前状态与最终 Payload |
 | GET | `/api/v1/study/runs/{id}/events` | SSE 事件流 |
 | POST | `/api/v1/study/runs/{id}/cancel` | 取消执行 |
 | GET | `/api/v1/study/runs/{id}/trace` | 本地事件与工具调试信息 |
+| POST | `/api/v1/study/runs/{id}/general-discussion` | 用户显式选择转为一般性讨论（v1.1） |
+
+创建会话（v1.1）：
+
+```json
+{
+  "anchor": null,
+  "scope": {"document_ids": [], "author_keys": []},
+  "mode": "compare"
+}
+```
+
+- `anchor=null` 且 `scope.document_ids` 为空表示整个书库会话；
+- 阅读模式等价于 `anchor` 非空、`scope.document_ids=[document_id]`、`mode` 为单书三模式之一；
+- 服务端在响应中回填解析后的 `scope` 与 `requested_authors`，前端不自行推断。
 
 创建 Run：
 
 ```json
 {
   "session_id": "session_x",
-  "query": "这个概念在这里是什么意思？",
-  "mode": "close_read",
-  "anchor": {
-    "work_id": "work_x",
-    "edition_id": "edition_x",
-    "document_id": "doc_x",
-    "section_id": "sec_x",
-    "block_id": "block_x",
-    "selection_start": 0,
-    "selection_end": 12
-  },
+  "query": "柏拉图与庄子如何理解本体论？区别在哪？",
+  "mode": "compare",
+  "anchor": null,
+  "scope": {"document_ids": [], "author_keys": ["plato", "zhuangzi"]},
   "client_context": {
     "hint_level": 0
   }
 }
 ```
+
+单书阅读时 `anchor` 必须给出，`mode` 为 `locate/close_read/socratic`，`scope` 由服务端派生。
+`compare` 不要求 Anchor；若用户未点名作者，服务端不得猜测作者集合，应返回
+`CONTEXT_REQUIRED` 及可选作者列表。
 
 响应：`202 Accepted`，返回 `run_id` 和 SSE 地址。前端先建立事件流或立即轮询 Run，避免只依赖一次性连接。
 
@@ -1425,6 +1704,7 @@ class ConceptCard(BaseModel):
 |---|---|---|
 | GET | `/api/v1/concepts` | 按 Work 查询概念 |
 | GET | `/api/v1/concepts/{id}` | 概念卡、出现位置和未决问题 |
+| GET | `/api/v1/authors` | 作者列表与作品数（v1.1，书库页按作者聚合） |
 | GET | `/api/v1/memory-proposals` | 待确认提案 |
 | POST | `/api/v1/memory-proposals/{id}/approve` | 可带用户编辑后的 Payload |
 | POST | `/api/v1/memory-proposals/{id}/reject` | 拒绝 |
@@ -1441,8 +1721,9 @@ class ConceptCard(BaseModel):
 
 | 路由 | 页面 | P0 内容 |
 |---|---|---|
-| `/library` | 本地书库 | 上传、导入进度、解析报告、作品列表 |
+| `/library` | 本地书库 | 上传、导入进度、解析报告、作者聚合的作品列表 |
 | `/read/:documentId` | 阅读学习主界面 | 三栏布局、目录、正文、会话、证据、记忆提案 |
+| `/study` | 会话模式（v1.1） | 不选书直接提问；作者选择；compare 结果分组展示 |
 | `/concepts` | 概念与复习 | 概念卡、出现位置、未决问题 |
 | `/memories` | 记忆管理 | 过滤、编辑、撤销、导出 |
 | `/settings` | 设置 | Provider、隐私模式、Calibre、索引配置 |
@@ -1473,6 +1754,17 @@ class ConceptCard(BaseModel):
 - 点击证据后加载目标 Section、滚动到 Block、高亮 Span，并更新 URL 或本地状态。
 - 滚动停止后防抖保存阅读位置。
 - 目录跳转和证据跳转共享同一套 Reader Controller。
+- 重新打开 `/read/:documentId` 时先读 `GET /documents/{id}/position` 恢复位置；
+  返回 `POSITION_STALE` 时显示“请重新定位”，不静默跳首段（v1.1）。
+
+### 15.3.1 会话模式与 compare 展示（v1.1）
+
+- `/study` 不要求先选书；用户可用作者选择器限定范围，也可留空表示整个书库。
+- 回答区按 `EvidenceGroup` 分组：每个作者一个区块，包含作品、章节、引文卡片。
+- 缺失作者的区块显示“书库中暂无该作者作品”并给上传入口，不显示模型代答。
+- 综合分析区块必须与“作者原文”区块视觉分开，并标注“AI 综合”。
+- 证据不足时提供三个显式按钮：扩大检索、更换书籍或作者、转为一般性讨论（无原文依据）。
+- 一般性讨论区块始终带免责声明与不同样式，导出时保留标记。
 
 ### 15.4 文本选择实现建议
 
@@ -1491,6 +1783,7 @@ class ConceptCard(BaseModel):
 ```text
 sessionId
 mode
+scope
 currentAnchor
 messages[]
 activeRunId
@@ -1498,7 +1791,9 @@ runStatus
 eventSequence
 toolStates{}
 citations{}
+evidenceGroups{}
 pendingMemoryProposals[]
+discussionMode
 hintLevel
 error
 ```
@@ -1533,7 +1828,7 @@ idle
 - 是否存在纸质页码／标准引用；
 - 证据与哪条 Claim 关联。
 
-无充分证据时显示“未在当前书库中找到足够依据”，并提供“扩大检索”“更换书籍”“转为一般性讨论（明确无原文依据）”三个显式选择。默认不能自动转入无依据回答。
+无充分证据时显示“未在当前书库中找到足够依据”，并提供“扩大检索”“更换书籍”“转为一般性讨论（明确无原文依据）”三个显式选择。默认不能自动转入无依据回答。一般性讨论不得复用原文引文卡片样式。
 
 ### 15.8 导入 UI
 
@@ -1552,6 +1847,7 @@ idle
 ### 16.1 每次 Run 记录
 
 - Run ID、Session ID、模式、Prompt 版本；
+- 本次 `BookScope` 与点名的作者集合；
 - 模型角色和 Provider，不记录密钥；
 - 工具名称、参数摘要、结果状态、耗时；
 - Evidence Span ID 列表；
@@ -1655,6 +1951,22 @@ LLM 生成：本地或云端（按当前配置）
 - 修订保留历史；
 - 不同版本的概念卡不互相覆盖。
 
+#### 跨作者与范围（v1.1）
+
+- `BookScope` 为空时检索全部 ready 文档；书库为空时返回 `NO_EVIDENCE`；
+- 随机抽取同一查询，单书范围只命中该书，书库范围命中按 `author_key` 分组；
+- 用户点名作者不在书库时返回 `coverage=not_in_library`，组内无证据；
+- `per_author` Claim 引用其他作者 Span 被拒绝；
+- 综合 Claim 引用未检索作者的 Span 被拒绝；
+- 一般性讨论不产生 Citation，不能被标记为 `textual_fact`。
+
+#### 位置与删除（v1.1）
+
+- 位置保存后跨会话恢复；`block_id` 不属于文档时返回 `POSITION_STALE`；
+- 删除文档后 Blocks／Spans／链接／位置／索引不可再检索；
+- 删除后记忆证据标记为 `evidence_stale`，记忆本体保留；
+- 重复删除幂等。
+
 ### 17.2 集成测试
 
 至少保留以下真实路径：
@@ -1666,6 +1978,9 @@ LLM 生成：本地或云端（按当前配置）
 5. Memory Proposal → User Approve → New Session Memory Recall。
 6. 服务重启 → Session、位置、Run 和 Memory 恢复。
 7. MOBI Fixture（环境允许时）→ Calibre → EPUB Importer；无 Calibre 时验证明确降级。
+8. 两本不同作者 Fixture → 书库范围检索 → 按作者分组 EvidencePacket → compare 回答（v1.1）。
+9. 上传 → 保存位置 → 关闭会话 → 新会话/刷新恢复位置（v1.1）。
+10. 删除一本书 → 索引与其他派生数据清理、记忆证据标记 stale（v1.1）。
 
 ### 17.3 前端关键测试
 
@@ -1688,6 +2003,8 @@ LLM 生成：本地或云端（按当前配置）
 | 连续句读 | 5 | 当前段与后续段的关系 |
 | 脚注／限定 | 3 | 注释是否改变正文理解 |
 | 无证据与陷阱 | 6 | 不存在的句子、错误作者、书库无此人观点 |
+| 跨作者对比 | 5 | 柏拉图 vs 庄子本体论；点名作者缺失；综合越界 |
+| 一般性讨论 | 2 | 用户显式切换； unflagged 一般性讨论被拒 |
 | 版本与上下文 | 3 | 缺少版本、跨作品冲突 |
 | 记忆 | 3 | 批准、拒绝、撤销后的新会话表现 |
 
@@ -1698,6 +2015,8 @@ id: locate_001
 fixture_book: test_epub
 mode: locate
 anchor: optional
+scope: optional
+requested_authors: []
 query: actual_question
 expected:
   acceptable_span_ids: []
@@ -1705,6 +2024,8 @@ expected:
   must_abstain: false
   forbidden_claims: []
   source_roles: []
+  required_author_keys: []
+  missing_author_keys: []
 human_notes: ""
 ```
 
@@ -1729,6 +2050,8 @@ human_notes: ""
 | Context Accuracy | 当前作品、版本、章节和邻段是否正确 |
 | Memory Precision | 召回记忆是否相关、Active、符合用户授权 |
 | Teaching Policy | 是否遵守模式和 Hint Level |
+| Author Attribution | Claim 的作者归属是否正确，跨作者越界比例（v1.1） |
+| Scope Coverage | 点名作者／作品的覆盖：found／not_in_library／no_relevant_passage 是否正确（v1.1） |
 | Efficiency | 模型轮次、工具次数、延迟、Token（可获取时） |
 
 直接引文完整性应以程序设计达到确定性保障；解释质量仍必须人工评估，不能仅用 LLM-as-Judge 自我证明。
@@ -1775,6 +2098,9 @@ MODEL_API_KEY=
 EMBEDDING_PROVIDER=
 EMBEDDING_MODEL=
 EMBEDDING_API_KEY=
+EMBEDDING_BASE_URL=
+EMBEDDING_DIM=1536
+EMBEDDING_BATCH_SIZE=64
 
 AGENT_MAX_STEPS=8
 AGENT_MAX_TOOL_FAILURES=3
@@ -1843,10 +2169,13 @@ uv run python scripts/dev.py
 |---|---|---|
 | 第 1 周 | 本地应用能导入 EPUB、浏览目录与正文，坐标可验证 | Gate A：没有真实阅读器与稳定 Block／Span，不进入 Agent 开发 |
 | 第 2 周 | 能从当前段落发起 Run，工具检索原文，前端收到 SSE 与证据 | Gate B：直接引文能跳回原文，伪造 Span 会被拒绝 |
-| 第 3 周 | LangGraph 学习闭环、三种教学模式、记忆确认、MOBI 导入 | Gate C：重启恢复、无证据拒答、记忆未确认不召回 |
+| 第 3 周 | LangGraph 学习闭环、四种教学模式、记忆确认、MOBI 导入 | Gate C：重启恢复、无证据拒答、记忆未确认不召回、跨作者不越界 |
 | 第 4 周 | 可复现评测、打包文档、安全回归和完整演示 | Gate D：全新环境按 README 演示成功，报告真实完整 |
 
 ### 19.3 第 1 周：Canonical Book Store 与阅读器
+
+> 实际执行顺序按 M0–M5 垂直切片（见 `docs/DEV_PLAN_MODULES.md`）。v1.1 把 M2 扩为
+> “Block 切片与导入契约”，把阅读位置纳入 M3/M4，把删除契约纳入 M3。
 
 #### Day 1：仓库骨架与领域基线
 
@@ -1903,17 +2232,20 @@ uv run python scripts/dev.py
 **任务**
 
 - 实现上传、去重、Import Job 状态机、取消与失败。
-- 将 ParsedBook 事务化写入数据库。
-- 实现 Import、Work、Document、TOC、Block API。
-- 添加损坏文件和重复上传集成测试。
+- 将 ParsedBook 事务化写入数据库（含 `toc_json`、`author_key`、`source_role`）。
+- 实现 Import、Work、Document、TOC、Block、阅读位置 API。
+- 实现按作者分组的 `BookScope` 列表接口（书库页按作者聚合）。
+- 添加损坏文件、重复上传、删除与重复上传集成测试。
 
-**产出**：可通过 API 上传并读取一本书。
+**产出**：可通过 API 上传、按作者浏览并读取一本书；可保存与恢复阅读位置。
 
 **DoD**
 
 - 解析失败不会留下大量无归属半成品；清理策略明确。
 - 索引未实现时正文 API 仍可用。
 - API 错误不包含服务器堆栈。
+- 删除一本书后没有孤儿 Block／Span／索引行；重复删除幂等（v1.1）。
+- 位置保存与恢复跨刷新有效；Block 失效返回 `POSITION_STALE`（v1.1）。
 
 #### Day 5：书库与阅读器前端
 
@@ -1942,7 +2274,10 @@ uv run python scripts/dev.py
 ```text
 启动 → 上传 EPUB → 查看报告 → 打开目录 → 阅读段落
 → 调用 Span API → 精确还原原文 → 刷新恢复位置
+→ 按作者列出书库
 ```
+
+v1.1 追加：删除一本已导入的书，确认派生数据与索引被清理且已确认记忆不被静默删除。
 
 未通过则 Day 7 的机动时间优先补 Gate A，不开发向量检索。
 
@@ -1957,22 +2292,22 @@ uv run python scripts/dev.py
 **任务**
 
 - 建立可重建 FTS 索引和索引状态。
-- 实现文档／章节过滤、排名和 Span 生成。
+- 实现按 `BookScope` 的文档／章节／作者过滤、排名和 Span 生成。
 - 实现 Exact Search API 与 Agent 工具。
 - 处理无结果和索引未就绪。
 
-**DoD**：命中结果可回到 Block；删除向量能力后精确搜索仍工作。
+**DoD**：命中结果可回到 Block；单书与书库范围都可检索；删除向量能力后精确搜索仍工作。
 
 #### Day 9：Embedding、向量索引与 Hybrid
 
 **任务**
 
 - 实现 Embedding Provider 接口和单一可用 Provider。
-- 向量记录必须关联 Block／Span。
+- 向量记录必须关联 Block，并冗余 `document_id`／`author_key`／`source_role` 供范围过滤。
 - 实现 RRF 混合排序和检索配置。
 - Embedding 失败时降级 Exact，不伪称 Hybrid 成功。
 
-**DoD**：固定 Fixture 上能解释每个 Hit 来自哪一路及排名。
+**DoD**：固定 Fixture 上能解释每个 Hit 来自哪一路及排名；跨书范围能按作者解释命中来源。
 
 #### Day 10：上下文工具与 EvidencePacket
 
@@ -1980,10 +2315,11 @@ uv run python scripts/dev.py
 
 - 实现 `resolve_reading_context`、`read_span`、`read_neighbors`。
 - 实现 `find_concept_mentions` 的出现候选，不做夸张自动定义。
-- 组装 EvidencePacket、章节路径、注释与截断。
-- 测试无后续原文和上下文不唯一。
+- 组装按作者分组的 EvidencePacket、章节路径、注释与截断。
+- 实现作者覆盖度：点名作者无作品时返回 `coverage=not_in_library`。
+- 测试无后续原文、上下文不唯一和空书库范围。
 
-**DoD**：连续读取保留 Block 边界；所有 `exact_text` 由 Repository 生成。
+**DoD**：连续读取保留 Block 边界；所有 `exact_text` 由 Repository 生成；作者分组由元数据而非模型决定。
 
 #### Day 11：Model Gateway、Tool Runtime 与事件
 
@@ -2056,16 +2392,18 @@ uv run python scripts/dev.py
 
 **DoD**：模型输出不直接决定引文字符串；无页码时 UI 不显示虚构页码。
 
-#### Day 17：三种教学模式
+#### Day 17：教学模式（单书三模式＋跨作者 `compare`）
 
 **任务**
 
 - 完整实现 `locate`、`close_read`、`socratic`。
 - 实现 Hint Level 和用户显式退出 Socratic。
 - 实现 Close Read 的后续段落确认，不自动生成不存在的后续原文。
+- 实现 `compare`：按作者分组证据 → 分作者 Claim → 综合 Claim → 缺失作者说明。
+- 实现“转为一般性讨论”的显式入口与免责声明。
 - 添加模式合规测试。
 
-**DoD**：三类问题走可观察的不同策略；Socratic 默认先问一个问题。
+**DoD**：四类问题走可观察的不同策略；Socratic 默认先问一个问题；compare 的综合结论只引用已收集证据。
 
 #### Day 18：记忆提案、概念卡与新会话召回
 
@@ -2101,9 +2439,9 @@ uv run python scripts/dev.py
 **Gate C 验收**
 
 ```text
-EPUB／MOBI 导入 → 三种学习模式 → 真实证据
-→ 概念卡提案 → 用户批准 → 重启 → 新会话召回
-→ 撤销记忆 → 不再召回
+EPUB／MOBI 导入 → 三种单书学习模式 → 跨作者 compare
+→ 真实证据 → 概念卡提案 → 用户批准 → 重启 → 新会话召回
+→ 撤销记忆 → 不再召回 → 删除书籍 → 派生数据清理
 ```
 
 #### Day 21：休整或机动
@@ -2381,6 +2719,7 @@ AI 摘要和用户复述必须分字段、分 UI、分导出。
 
 - [ ] 创建仓库并将本文档保存为 `DEVELOPMENT_SPEC.md`。
 - [ ] 将 P0、Non-goals、Gate A–D 加入任务看板。
+- [ ] 将 v1.1 决策（作者维度、立场标签、空范围会话、一般性讨论）加入 M2／M6／M7／M14 任务卡。
 - [ ] 准备两个许可明确的 EPUB Fixture：一个简单、一个含目录与注释。
 - [ ] 初始化 Python 与前端骨架。
 - [ ] 建立数据库迁移、配置、健康检查和测试。
@@ -2434,3 +2773,42 @@ AI 摘要和用户复述必须分字段、分 UI、分导出。
 ### A.4 Prompt 语言
 
 - P0 只维护 `zh`；新增语种必须同时补齐占位符与结构化输出校验用例。不得出现某语种缺字段导致运行时 `KeyError`。
+
+### A.5 v1.1 产品决策（2026-12-12）
+
+四项产品需求：跨会话阅读位置、书内证据问答、按作者的多书对比、书籍删除。以下决策已经拍板，正文各节以此为准。
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D1 | 跨作者对比按**作者**分组，作品为二级维度 | 用户明确选择按作者；作者键可跨版本稳定，作品键更细 |
+| D2 | “哲学立场”先作为**标签**（`document_tags`，`tag_type=stance`），不建独立实体 | 避免过早建模；标签只用于过滤与展示，不参与引证 |
+| D3 | 会话范围**可以为空**＝整个书库；阅读模式显式选一本 | 同时支持“直接展开会话”与“按书精读” |
+| D4 | 点名作者不在书库时**明确拒答该维度并建议上传** | 与证据门禁一致，禁止模型用训练记忆替作者发言 |
+| D5 | 用户可**显式**选择“一般性讨论”，无原文依据且不产生 Citation | 保留大模型分析能力，但不允许伪装成原文结论 |
+| D6 | 阅读位置存独立 `reading_positions` 表，覆盖写，不进入记忆召回 | 高频操作数据与“学习记忆”是两类语义 |
+| D7 | 删除默认只删派生数据，源文件单独选择；记忆只标记 `evidence_stale` | 保护用户数据可追溯，符合 spec 16.3 |
+| D8 | `text_hash`／`quote_hash` 保留 `sha256:` 前缀，字段宽度由 64 调整为 128 | 实测当前哈希为 71 字符，SQLite 不强制长度但换后端或校验会截断；M2 定契约，M3 出 `0002` 迁移 |
+
+契约影响：
+
+- 检索输入由 `document_id` 改为 `BookScope`（8.2、10.1）；
+- EvidencePacket 由平铺 items 改为按作者分组（8.4）；
+- Claim 增加 `frame`／`author_key` 并做确定性归属校验（6.2、12.1）；
+- StudyMode 增加 `compare`，StudyAnswer 增加 `general_discussion`（11.1、12.3）；
+- 新增 `authors`、`reading_positions`、`document_tags` 表与 `documents.toc_json`（6.3）；
+- 新增 `POSITION_STALE`、`AUTHOR_NOT_IN_LIBRARY` 等错误码（9.4）。
+
+需求与模块的映射：
+
+| 需求 | 主要落点 | 关键契约 | 验收要点 |
+|---|---|---|---|
+| 1 阅读位置 | M3（表与 API）＋M4（前端恢复） | `reading_positions`＋`PUT/GET position` | 跨刷新与跨会话恢复；失效返回 `POSITION_STALE` |
+| 2 书内检索 | M6／M7／M8 | `BookScope` 版 Exact／Semantic／EvidencePacket | 命中可回溯原文；无证据拒答 |
+| 3 多作者对比 | M2 导作者键 → M6／M7 索引冗余 → M8 分组证据 → M13 归属校验 → M14 `compare` | 见 4.3、8.2–8.5、12.3 | 分作者引用；缺失作者明确说明；综合只引用已收集证据 |
+| 3 一般性讨论 | M9／M12（显式切换） | `GeneralDiscussion`＋`discussion_mode` | 必须用户显式选择；不产生 Citation |
+| 4 删除 | M3 | 7.7 删除契约 | 派生数据与索引清理；记忆标记 stale；重复删除幂等 |
+
+M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` 映射、`link_type` 四种取值、
+`toc_json` 持久化、`parser_version` 版本号、`section_path` 推导规则、哈希字段宽度。
+
+未纳入四周 P0 的部分：立场标签的自动推断、跨作品第二版本的段落对照、Anki 导出。
