@@ -5,31 +5,30 @@
 ## 目录结构
 
 ```
-.claude/skills/
-├── README.md              ← 本文件
-├── git-commit/            ← Git 提交信息生成
-│   ├── skill.yaml         ← skill 元数据与 prompt
-│   └── scripts/
-│       └── gen_commit.sh  ← 辅助脚本
-└── (future-skill)/        ← 未来新增的技能
-    └── skill.yaml
+.claude/
+└── skills/
+    ├── README.md              ← 本文件
+    └── git-commit/            ← Git 提交信息生成 + 敏感文件门禁
+        ├── SKILL.md           ← 技能入口（YAML frontmatter + 工作流）
+        └── scripts/
+            ├── exclude_check.sh
+            └── gen_commit.sh
 ```
 
 ## 如何新增技能
 
-1. 在 `.claude/skills/` 下创建一个新目录（使用 kebab-case 命名，如 `code-review`、`pdf-extract`）
-2. 在目录中创建 `skill.yaml`，包含以下必填字段：
+Claude Code 只识别带 YAML frontmatter 的 `SKILL.md`，`skill.yaml` 不会被加载。新增技能：
 
-```yaml
-name: <skill-name>          # 技能标识（kebab-case）
-description: <简述用途>      # 一行描述
-version: "1.0"
-prompts:
-  zh:
-    system: |
-      ...
-    user: |
-      ...
+1. 在 `.claude/skills/` 下创建 kebab-case 目录，如 `code-review`、`rag-eval`
+2. 在该目录创建 `SKILL.md`，frontmatter 必填 `name` 与 `description`：
+
+```markdown
+---
+name: code-review
+description: <一句话说明用途，并写明何时应使用>
+---
+
+<工作流说明>
 ```
 
 3. 如需辅助脚本，放在 `scripts/` 子目录中
@@ -39,11 +38,12 @@ prompts:
 
 | 技能 | 目录 | 用途 |
 |---|---|---|
-| `git-commit` | `git-commit/` | 分析 git diff 自动生成 Conventional Commits 规范的提交信息 |
+| `git-commit` | `git-commit/` | 分析 git 变更，先排除书籍、切片、密钥、数据库与个人数据，再生成 Conventional Commits 提交信息并提交 |
 
 ## 约定
 
-- 技能名称使用 kebab-case（如 `git-commit`、`rag-eval`）
-- Prompt 模板支持双语（`zh` / `en`），`zh` 为必填项
-- 技能目录下允许的额外文件：`scripts/`、`templates/`、`tests/`
-- 不应在 skill.yaml 中硬编码 API key 或敏感信息
+- `SKILL.md` 的 `name` 必须与目录名一致；`description` 决定自动触发，写清"做什么 + 何时用"
+- 技能可在 frontmatter 后使用 `$ARGUMENTS` 接收 `/skill-name` 的参数
+- 技能目录下允许的额外文件：`scripts/`、`templates/`、`tests/`、`references/`
+- 项目级额外排除规则放 `.claude/git-commit.exclude`，不要写进 SKILL.md
+- 不应在 SKILL.md 或脚本中硬编码 API key 或敏感信息

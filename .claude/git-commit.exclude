@@ -1,0 +1,16 @@
+# git-commit 额外排除规则（每行一个 glob，支持 # 注释）
+#
+# 内置规则已覆盖：.env / 密钥证书 / EPUB、MOBI、AZW、PDF 等书籍 / data 与数据库 /
+# logs / 疑似凭据文件名；tests/fixtures/ 下的公共领域夹具默认放行。
+# 下面示例全部注释；需要时取消注释。
+#
+# 非公共领域的测试书 / 个人切片
+# tests/fixtures/my_private_scan.epub
+# data/user_slices/*
+#
+# 反向规则：以 ! 开头，按最后一个命中的规则生效
+# !tests/fixtures/.*xhtml.epub
+#
+# 个人笔记与导出的阅读记录
+# notes/*.md
+# exports/*.json
