@@ -1744,6 +1744,13 @@ OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/t
 - `links` 只返回已落库的内部链接；外部链接不入库（见 6.3「外部链接持久化」）。
 - `exact_text` 字段只出现在 Span 响应中，由后端按 Block 文本现算，不接受缓存或模型复述。
 
+**Gate A 期间的 Span 来源（M5）。** 检索（M6／M7）与 CitationRenderer（M13）之前，
+任何 API 都不创建 `spans` 行。Gate A 路径中的“调用 Span API”由验收代码
+（`tests/integration/test_gate_a.py`、`scripts/gate_a_audit.py`）按坐标物化：
+取 `ready` Block，`0 <= start < end <= len(block.text)`，`quote_hash = text_hash(block.text[start:end])`，
+写入一行 `spans` 后再走 `GET /spans/{id}` 校验 `exact_text == block.text[start:end]`。
+这仅是验收脚手架，不改变公开契约，也不提前定义 M6 的候选区间或 M13 的持久化规则。
+
 ### 14.5 学习会话与 Run
 
 | 方法 | 路径 | 说明 |
@@ -2464,6 +2471,8 @@ uv run python scripts/dev.py
 ```
 
 v1.1 追加：删除一本已导入的书，确认派生数据与索引被清理且已确认记忆不被静默删除。
+
+Gate A 期间 `spans` 由验收代码按坐标物化（见 14.4），不提前实现 M6／M13 的 Span 生成与持久化。
 
 未通过则 Day 7 的机动时间优先补 Gate A，不开发向量检索。
 
