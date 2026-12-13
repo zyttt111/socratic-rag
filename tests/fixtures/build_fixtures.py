@@ -140,6 +140,7 @@ def _build_english() -> epub.EpubBook:
     book.add_author("Plato; translated by Benjamin Jowett")
     book.add_metadata("DC", "source", "The Republic of Plato, Jowett translation (1892)")
     book.add_metadata("DC", "rights", "Public domain (Jowett translation, 1892)")
+    _attach_epub2_cover(book, "images/cover.png", rgb=(222, 196, 156))
 
     chapters = {
         unit: _add_chapter(book, unit, ENGLISH_TITLES[unit], ENGLISH_PARAGRAPHS[unit], "en")
@@ -200,6 +201,12 @@ def _build_chinese() -> epub.EpubBook:
     book.set_language("zh")
     book.add_author("庄周")
     book.add_metadata("DC", "rights", "Public domain: classical Chinese text")
+    # EPUB3 封面：manifest `properties="cover-image"` 在 _build_chinese 末尾补写。
+    image = epub.EpubItem(
+        uid="cover-image", file_name="images/cover.png", media_type="image/png"
+    )
+    image.content = _solid_png(240, 320, rgb=(178, 196, 178))
+    book.add_item(image)
 
     chapters = {
         unit: _add_chapter(book, unit, CHINESE_TITLES[unit], paras, "zh")
@@ -215,7 +222,18 @@ def _build_chinese() -> epub.EpubBook:
         chapters["yangsheng"],
     )
     book.spine = [nav, chapters["xiaoyao"], chapters["qiwu"], chapters["yangsheng"]]
+    _add_epub3_cover_property_in_memory(book)
     return book
+
+
+def _add_epub3_cover_property_in_memory(book: epub.EpubBook) -> None:
+    """EbookLib 没有"仅标记 properties"的 API；这里给 EpubItem 打上属性。
+
+    writer.py 在写 OPF 时会读取 `item.properties` 并写成
+    `<item href="images/cover.png" media-type="image/png" properties="cover-image"/>`。
+    """
+    cover = book.get_item_with_id("cover-image")
+    cover.properties = ["cover-image"]
 
 
 def _strip_ncx_reference(epub_path: Path) -> None:
@@ -312,6 +330,56 @@ def _normalize_zip_timestamps(epub_path: Path, mtime: datetime.datetime) -> None
     with zipfile.ZipFile(epub_path, "w") as zout:
         for name, compress_type, data in entries:
             zout.writestr(ZipInfo(name, date_time=date_time), data, compress_type=compress_type)
+
+
+EPUB_NS = "http://www.idpf.org/2007/opf"
+
+
+def _solid_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """生成纯色 PNG（标准库 zlib，无 Pillow 依赖）。
+
+    Fixture 封面刻意用纯色而非真实图像：它是公共领域测试样本，
+    不引入任何图片来源与许可问题；像素内容不影响封面链路测试。
+    """
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
+
+    row = b"\x00" + bytes(rgb) * width  # filter byte 0 + RGB 像素
+    raw = row * height
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+    return png
+
+
+def _attach_epub2_cover(book: epub.EpubBook, image_name: str, rgb: tuple[int, int, int]) -> None:
+    """EPUB2 风格封面：`<meta name="cover" content="cover-image">`。
+
+    手工写 manifest 而不是 `book.set_cover()`：后者会追加一个非 linear 的
+    cover.xhtml 到 spine，改变 M1 用来验证"目录顺序 ≠ Spine 顺序"的 fixture 结构。
+    """
+    image = epub.EpubItem(
+        uid="cover-image", file_name=image_name, media_type="image/png"
+    )
+    image.content = _solid_png(240, 320, rgb)
+    book.add_item(image)
+    book.add_metadata(None, "meta", "", {"name": "cover", "content": "cover-image"})
+
+
+def _add_epub3_cover_property(epub_path: Path) -> None:
+    """已不需要：properties 在内存里打标。若未来 EbookLib 改行为，可复用此函数。"""
+    raise NotImplementedError
 
 
 def main() -> None:
