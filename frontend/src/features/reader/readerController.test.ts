@@ -38,10 +38,26 @@ describe("目录与定位", () => {
     );
   });
 
-  it("restores in order: explicit target, saved position, first chapter", () => {
+  it("restores in order: explicit anchor, saved position, URL section, first chapter", () => {
     const leaves = flattenLeaves(makeToc());
-    expect(initialPlan({ sectionId: "s2" }, { status: "ok", position: positionOf("s1") }, leaves))
-      .toEqual({ kind: "jump", target: { sectionId: "s2" } });
+    // 带 block 的 URL 是显式 Anchor，优先于保存位置
+    expect(
+      initialPlan(
+        { sectionId: "s2", blockId: "b-explicit" },
+        { status: "ok", position: positionOf("s1") },
+        leaves,
+      ),
+    ).toEqual({ kind: "jump", target: { sectionId: "s2", blockId: "b-explicit" } });
+    // 刷新时 URL 只带当前章节（阅读器自己写的 ?section=），必须让位给保存位置
+    expect(initialPlan({ sectionId: "s2" }, { status: "ok", position: positionOf("s1", 1, 4) }, leaves))
+      .toEqual({
+        kind: "jump",
+        target: { sectionId: "s1", blockId: "b-s1", start: 1, end: 4 },
+      });
+    expect(initialPlan({ sectionId: "s2" }, { status: "none" }, leaves)).toEqual({
+      kind: "jump",
+      target: { sectionId: "s2" },
+    });
     expect(initialPlan(null, { status: "ok", position: positionOf("s2", 3, 8) }, leaves)).toEqual({
       kind: "jump",
       target: { sectionId: "s2", blockId: "b-s2", start: 3, end: 8 },

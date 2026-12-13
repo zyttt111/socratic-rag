@@ -166,6 +166,34 @@ describe("ReaderPage 位置恢复与保存", () => {
     expect(document.querySelector('[data-block-id="b1"]')).toBeNull();
   });
 
+  it("does not let the reader's own ?section= URL override the saved position on refresh", async () => {
+    // 阅读器把当前章节写进 URL；刷新时 URL 里只有 section，没有 block，
+    // 必须仍旧回到保存的段落（spec 7.8 恢复顺序）。
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    installApiMock(
+      readerRoutes([
+        {
+          method: "GET",
+          path: mockPaths.position("doc1"),
+          handler: {
+            document_id: "doc1",
+            section_id: "s2",
+            block_id: "b3",
+            selection_start: null,
+            selection_end: null,
+            pinned: false,
+            updated_at: null,
+            block_text: B3,
+          },
+        },
+      ]),
+    );
+    renderReader("/read/doc1?section=s2");
+    await screen.findByText(B3);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(block("b3").classList.contains("is-highlighted")).toBe(true);
+  });
+
   it("reports a stale position and waits for the reader to relocate", async () => {
     const mock = installApiMock(
       readerRoutes([
