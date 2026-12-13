@@ -35,6 +35,7 @@ class DocumentStatus(StrEnum):
     READY = "ready"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    DELETING = "deleting"
 
 
 class ImportStage(StrEnum):
@@ -46,7 +47,38 @@ class ImportStage(StrEnum):
     INDEXING = "indexing"
     READY = "ready"
     FAILED = "failed"
+    CANCELLING = "cancelling"
     CANCELLED = "cancelled"
+
+
+# 导入 Job 未到终态；服务重启时统一置 IMPORT_INTERRUPTED。
+ACTIVE_IMPORT_STATUSES: frozenset[str] = frozenset({
+    ImportStage.UPLOADED.value,
+    ImportStage.DETECTING.value,
+    ImportStage.CONVERTING.value,
+    ImportStage.PARSING.value,
+    ImportStage.AWAITING_METADATA.value,
+    ImportStage.INDEXING.value,
+    ImportStage.CANCELLING.value,
+})
+
+
+class NoteType(StrEnum):
+    EXCERPT = "excerpt"
+    ANNOTATION = "annotation"
+    QUESTION = "question"
+    AI_SUMMARY = "ai_summary"
+
+
+class NoteOrigin(StrEnum):
+    USER = "user"
+    AI = "ai"
+
+
+class NoteStatus(StrEnum):
+    ACTIVE = "active"
+    SOURCE_STALE = "source_stale"
+    ARCHIVED = "archived"
 
 
 class MemoryType(StrEnum):
@@ -102,6 +134,8 @@ class ImportErrorCode(StrEnum):
     CONVERTER_UNAVAILABLE = "CONVERTER_UNAVAILABLE"
     CONVERSION_FAILED = "CONVERSION_FAILED"
     DRM_PROTECTED = "DRM_PROTECTED"
+    UPLOAD_TOO_LARGE = "UPLOAD_TOO_LARGE"
+    IMPORT_INTERRUPTED = "IMPORT_INTERRUPTED"
 
 
 class AnswerStatus(StrEnum):

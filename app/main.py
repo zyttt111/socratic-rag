@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import get_settings
 from app.logging import configure_logging, reset_request_id, set_request_id
+from app.services.errors import ServiceError
 
 logger = logging.getLogger("app.request")
 
@@ -65,7 +66,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     settings.ensure_dirs()
     configure_logging(settings)
+
+    from app.services.imports import create_import_service, reset_import_service
+
+    service = create_import_service(settings)
+    # 未到终态的 Job 一律置 failed（IMPORT_INTERRUPTED），不做断点续解析。
+    service.recover_interrupted()
+
     yield
+
+    reset_import_service()
     from app.repository.db import reset_engine
 
     reset_engine()
@@ -109,6 +119,12 @@ def create_app() -> FastAPI:
             request.state.request_id, exc.code, exc.message, exc.status_code, exc.details
         )
 
+    @app.exception_handler(ServiceError)
+    async def service_error_handler(request: Request, exc: ServiceError):  # noqa: ANN202
+        return _error_response(
+            request.state.request_id, exc.code, exc.message, exc.status_code, exc.details
+        )
+
     @app.exception_handler(RequestValidationError)
     async def validation_handler(request: Request, exc: RequestValidationError):  # noqa: ANN202
         return _error_response(
@@ -144,9 +160,12 @@ def create_app() -> FastAPI:
 
 def register_routes(app: FastAPI) -> None:
     """挂载业务路由。新增 API 模块时在这里 include_router，不要写进 create_app。"""
-    from app.api import health
+    from app.api import books, health, imports, notes
 
     app.include_router(health.router, prefix="/api/v1")
+    app.include_router(imports.router, prefix="/api/v1")
+    app.include_router(books.router, prefix="/api/v1")
+    app.include_router(notes.router, prefix="/api/v1")
     app.include_router(health.page_router)
 
     @app.get("/api/v1/meta")

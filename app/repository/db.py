@@ -17,6 +17,8 @@ def _configure_sqlite(engine: Engine) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
+        # 导入 worker 与 API 共用一个 SQLite 文件；短暂写锁排队而非立即 locked。
+        cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
 
 

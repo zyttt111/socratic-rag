@@ -14,7 +14,7 @@ def test_health_ok_when_data_dir_writable(client):  # noqa: ANN001
 
 def test_health_reports_migration_version_when_migrated(client, migrated_engine):  # noqa: ANN001
     r = client.get("/api/v1/health")
-    assert r.json()["migrations"] == "0001"
+    assert r.json()["migrations"] == "0002"
 
 
 def test_capabilities_degrade_without_calibre_or_models(client):  # noqa: ANN001

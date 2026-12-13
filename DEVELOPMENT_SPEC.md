@@ -544,6 +544,17 @@ class StudyAnswer(BaseModel):
 | `memories` | `id,memory_type,status,payload_json,evidence_json,supersedes_id,created_at,updated_at` | 正式记忆 |
 | `review_items` | `id,memory_id,due_at,state_json` | 可选复习项 |
 | `document_tags` | `id,document_id,tag_type,label,source,created_at` | 立场等标签（P1）；`source` 为 `user`／`imported`／`ai_proposed`，AI 标签不自动生效 |
+| `notes` | `id,document_id,work_id,block_id,selection_start,selection_end,note_type,origin,body_md,source_run_id,source_span_ids,status,created_at,updated_at` | 用户工作区笔记（EX1）；不参与证据门禁；删除书时标记 `source_stale`，正文保留 |
+
+**笔记归属（EX1）**：`notes` 与长期记忆分两层。笔记是直接可写的工作区，不做确认；只有用户显式「提升为记忆」才生成 `memories`。`origin=ai` 的笔记必须携带 `source_run_id` 与 `source_span_ids`（来源可追溯），且 `origin` 一旦写入不可改为 `user`。`notes` 不以级联外键挂在 `documents` 上，删书时由应用层标记 `status=source_stale`，不得随 Document 物理删除。
+
+**笔记锚点不变量**：`block_id` 必须属于对应 `document_id`；偏移可空（整段批注），非空时 `0 <= start < end <= len(block.text)`；P0 拒绝跨 Block 选择。偏移校验复用 `app/domain/spans.py` 的坐标规则，不另写一套。
+
+**M3 作者与作品归属（v1.1）**：`authors.id = "aut_" + short_digest(author_key)`，`author_key` 的键身份由确定性派生，不单独建列。`work_id = "work_" + short_digest(author_key, 规范化标题)`；同一作者规范化标题相同即共享 Work，不同文件各自一个 Edition/Document。Work 一旦创建，`work_id` 不随元数据修改而改变（避免证据悬空）；`author_key` 变更只重挂 `author_id`，不迁移 Document。
+
+**外部链接持久化（M3）**：`block_links.target_block_id` 为 NOT NULL 外键，外部链接不写入该表。M3 起外部链接不落库，读取 API 只返回内部链接；这不是数据丢失缺陷，而是 7.2 约定（外部链接只保留在解析期 `ParsedLink.external_href`）。
+
+**位置表外键（M3）**：`reading_positions.block_id`／`section_id` 不加外键，保证 Block 删除后仍能区分「从未保存位置」与「位置失效」，从而返回 `POSITION_STALE` 而不是静默回书首。
 
 **立场标签策略（v1.1）**：哲学立场先以标签存在（`tag_type=stance`），只用于检索过滤与 UI 展示；不要求每本书都有，也不自动由模型推断。标签不参与原文引用权，不能被当作证据。
 
@@ -571,7 +582,13 @@ class StudyAnswer(BaseModel):
 - 每条 `EvidenceItem` 必须携带可解析的 `document_id` 与 `author_key`（作者缺失时为空字符串并附警告，不得编造）。
 - `compare` 模式中，`frame=per_author` 的 Claim 只能引用同一 `author_key` 的证据；`frame=synthesis`／`comparison` 的综合 Claim 被引用的作者集合必须是已检索作者集合的子集。
 - `reading_positions` 的 `block_id` 必须属于对应 `document_id`；Block 失效时位置标记为 stale，不得静默跳回书首。
+- 同一文件 SHA-256（`documents.file_hash`）只允许一行 Document；重复上传返回既有 Document，不解析第二遍、不生成第二组 Block。
+- 导入失败不得留下半成品：失败 Job 对应的 Document 只保留自身行，不得有 Sections／Blocks／BlockLinks／TOC；文档状态为 `failed`。
 - 删除 Document 后，其 Sections／Blocks／Spans／BlockLinks／阅读位置与派生索引必须不可再被检索；记忆中的悬空证据标记为 `evidence_stale`，记忆本体不被静默删除。
+- 删除 Document 时，附着其上的用户笔记（`notes`）不随 Document 物理删除，而标记为 `status=source_stale`，正文保留。
+- 阅读位置读取：无记录返回空（前端回退第一章），记录所指 Block 不存在或不属于该书返回 `POSITION_STALE`；不得返回书首位置冒充上次位置。
+- `toc_json` 保存完整目录树；`sections.parent_id` 不用于推导 `section_path`。
+- 任何 API 读取 `deleting` 文档的目录／正文／位置时必须立即返回 `DOCUMENT_DELETING`，不得返回旧数据。
 - `memory_proposals.status != approved` 时，不进入已验证记忆检索。
 - AI 解释不能覆盖原文；用户笔记不能覆盖 AI 原始输出，应形成修订记录。
 
@@ -591,10 +608,25 @@ uploaded
 → ready
 
 任何阶段均可进入 failed；用户可重试 failed job。
-取消后进入 cancelled，重启服务时将异常的 running 标记为可恢复或 failed。
+取消请求进入 cancelling，由 worker 在下一个阶段边界响应并进入 cancelled；
+重启服务时，任何未到终态的 job（uploaded／detecting／converting／parsing／indexing／cancelling）
+一律置为 failed，`error_code=IMPORT_INTERRUPTED`，并由用户显式重试，不做断点续解析。
 ```
 
-新增 `import_jobs` 表：`id,document_id,status,stage,progress,error_code,error_detail,created_at,updated_at`。`error_detail` 仅本地保存，API 返回可理解的用户消息和可定位日志编号。
+新增 `import_jobs` 表：`id, document_id, status, stage, progress, error_code, error_detail, cancel_requested, duplicate, created_at, updated_at`。`error_detail` 仅本地保存，API 返回可理解的用户消息和可定位日志编号（`job_id` 即日志编号）。`progress` 只在真实阶段边界取值（0／10／30／80／100），不伪造解析百分比；`stage` 是前端展示进度的唯一来源。
+
+**失败清理**：解析或落库失败时，事务回滚，Job 置 `failed`，对应 `documents` 行保留为 `status=failed`（承担 `file_hash` 去重身份，且 `import_jobs.document_id` 是级联外键），但不得残留 Sections／Blocks／BlockLinks／`toc_json`。重试创建**新** Job（旧 Job 保留审计），复用同一 Document 行。
+
+**重复上传**：`file_hash` 已存在且文档 `ready` 时，不启动新解析，返回 HTTP 200 和既有 `document_id`，Job 置 `ready` 并附 `duplicate=true`；同一文件存在活动 Job 时返回 HTTP 202 和该活动 Job，不并行重复解析。`documents.file_hash` 唯一约束是最终防线（并发上传由 `IntegrityError` 回查兜底）。
+
+### 7.1.1 上传与文件存放（M3）
+
+- 上传为 multipart 单文件；流式写入临时文件并同步累计 SHA-256，超过 `UPLOAD_MAX_BYTES` 立即中止并返回 `UPLOAD_TOO_LARGE`（413），不留临时文件。
+- 不信任扩展名：`sniff_format` 判定非 EPUB 时删除临时文件并返回 `UNSUPPORTED_FORMAT`。
+- 原文件按内容寻址保存为 `<originals>/<file_hash>.<ext>`，不使用原始文件名；`documents.source_path` 存相对路径，删除时先校验解析后路径仍在 `originals` 目录内。
+- 上传阶段即创建 `documents` 行（`status=uploaded`，`edition_id=NULL`）以占用 `file_hash` 唯一身份；`edition_id` 在解析成功的事务中回填，因此 `documents.edition_id` 允许为空。
+
+**删除审计（M3）**：Document 行删除后无法再从数据库区分「已删」与「从未存在」。删除完成后在本地 `logs/deletions.jsonl` 记录 `{document_id, log_id, deleted_at}`；重复删除命中该日志时返回幂等成功并沿用首次 `log_id`。日志不含正文与路径。
 
 ### 7.2 Importer 接口
 
@@ -773,24 +805,45 @@ DELETE /api/v1/documents/{document_id}?delete_source=false
 
 执行顺序（任一步失败都要可诊断）：
 
-1. 标记 Document 为 `deleting`，立即从检索范围中排除；
-2. 删除向量索引目录与该文档的 FTS 行；
-3. 数据库内删除 Document；`sections`／`blocks`／`spans`／`block_links`／
-   `reading_positions` 通过外键级联清理；
-4. 将记忆中引用已删 Span 的证据标记为 `evidence_stale`；**不物理删除记忆**，
-   保留审计并由用户显式清理；
-5. 若 `delete_source=true`，最后删除 `data/originals/` 中对应文件；
+1. 同一事务内将 Document 标记为 `deleting` 并提交，立即从检索范围与读取 API 排除；
+2. 删除向量索引目录与该文档的 FTS 行（M3 阶段两者未实现，为空操作并如实记入响应明细）；
+3. 在同一事务内删除 Document；`sections`／`blocks`／`spans`／`block_links`／
+   `reading_positions` 通过外键级联清理；`import_jobs` 随 `documents` 行级联清理；
+4. 将记忆中引用已删 Span 的证据逐条标记为 `evidence_stale`，并把附着该文档的
+   用户笔记 `notes.status` 置为 `source_stale`；**不物理删除记忆与笔记**，保留审计并由用户显式清理；
+5. 若 `delete_source=true`，最后删除 `data/originals/` 中对应文件（删除前校验路径仍在目录内）；
 6. 清理失败要返回部分完成状态与可定位日志编号，不能声称全部成功。
 
 删除不存在的文档返回 `DOCUMENT_NOT_FOUND`；已进入 `deleting` 的文档重复删除为幂等成功。
+
+删除响应：
+
+```json
+{
+  "document_id": "doc_x",
+  "deleted": true,
+  "source_deleted": false,
+  "partial": false,
+  "warnings": [],
+  "log_id": "del_x"
+}
+```
+
+`partial=true` 表示数据库清理已完成但源文件删除或后续阶段失败；此时 `deleted` 仍为 `true`，
+但不得声称「全部成功」，`warnings` 与 `log_id` 用于定位。删除不做 Work/Edition 的级联删除，
+孤立元数据由书库列表按「存在 `ready` 文档」过滤，不自动清理。
 
 ### 7.8 阅读位置保存与恢复（v1.1）
 
 - 位置按 `document_id` 唯一，覆盖写；保存 `section_id`、`block_id`、选区与 `pinned`。
 - 保存时机由前端防抖触发（滚动停止、Block 点击、选区提交），后端不信任 Offset，
-  只接受现有 Block 内的合法偏移。
+  只接受现有 Block 内的合法偏移。`block_id` 必须属于 `document_id`，`section_id` 必须与
+  `block.section_id` 一致；偏移要么两端为空（整段锚点），要么满足
+  `0 <= start < end <= len(block.text)`。非法请求返回 `INVALID_ARGUMENTS`，不静默修正。
 - 恢复顺序：显式 Anchor → 该书最近位置 → 第一章第一个正文 Block。
-- Block 已不存在或不属于该书时返回 `POSITION_STALE`，前端提示重新定位，禁止静默跳书首。
+- 读取位置：无记录返回 HTTP 204（前端回退第一章）；记录存在但 Block 已不存在、不属于该书
+  或与 `section_id` 不一致时返回 `POSITION_STALE`，前端提示重新定位，禁止静默跳书首。
+  失效记录保留，等待用户重新定位后覆盖写。
 - 位置属于高频操作数据，不进入记忆召回、不参与证据门禁。
 
 ---
@@ -996,6 +1049,9 @@ class ToolResult(BaseModel):
 INVALID_ARGUMENTS
 CONTEXT_REQUIRED
 DOCUMENT_NOT_FOUND
+BLOCK_NOT_FOUND
+SECTION_NOT_FOUND
+DOCUMENT_NOT_READY
 SPAN_NOT_FOUND
 SPAN_INTEGRITY_ERROR
 NO_EVIDENCE
@@ -1023,6 +1079,8 @@ DUPLICATE_DOCUMENT    文件 SHA-256 已存在（返回已有 Document，不重�
 CONVERTER_UNAVAILABLE MOBI 需要 Calibre 但未配置或不可执行
 CONVERSION_FAILED     转换器返回非零退出
 DRM_PROTECTED         MOBI 带 DRM，明确拒绝，不尝试绕过
+UPLOAD_TOO_LARGE      上传体量超过 UPLOAD_MAX_BYTES
+IMPORT_INTERRUPTED    服务重启时发现未到终态的导入任务，已置为 failed，需要用户重试
 ```
 
 ### 9.5 Agent Loop 参考骨架
@@ -1594,44 +1652,75 @@ class ConceptCard(BaseModel):
 | GET | `/api/v1/documents/{document_id}` | 元数据和质量报告 |
 | PATCH | `/api/v1/documents/{document_id}` | 补充作品／版本／作者元数据 |
 | DELETE | `/api/v1/documents/{document_id}` | 用户确认后删除；参数 `delete_source=false`，语义见 7.7 |
-| POST | `/api/v1/documents/{document_id}/reindex` | 重建派生索引 |
+| POST | `/api/v1/documents/{document_id}/reindex` | 重建派生索引（M6/M7 实现前为无操作） |
 
-上传响应：
+上传响应（202 Accepted；重复文件见 7.1，返回 200）：
 
 ```json
 {
   "job_id": "job_x",
   "document_id": "doc_x",
-  "status": "detecting"
+  "status": "detecting",
+  "duplicate": false,
+  "message": null
 }
 ```
 
+`GET /imports/{job_id}` 返回 `{job_id, document_id, status, stage, progress, error_code,
+error_message, log_id, duplicate, quality, warnings}`；`error_detail` 只在本地库保存，
+不出现在响应中。
+
+`PATCH /api/v1/documents/{document_id}`（M3 最小子集）：
+
+- 可改字段：`title`、`author.name`、`language`、`translator`；
+- `author.name` 变更时重算 `author_key` 并重挂 `authors`／`works.author_id`，
+  `work_id` 不变（见 6.3）；
+- 请求体使用严格字段校验（`extra="forbid"`）：其它字段（出版社、ISBN、页码方案等）
+  返回 `INVALID_ARGUMENTS`（422）并说明未支持，不静默忽略；
+- 响应返回更新后的 Document 元数据摘要。
+
+`GET /works`：默认只返回至少有一个 `ready` Document 的 Work；`include_empty=true` 时才返回
+无 ready 文档的孤立元数据（见 7.7）。`cursor` 为不透明游标：服务端编码
+`(title, id)` 并按其排序，保证多页不重不漏；前端不得自行构造。
+
 ### 14.4 目录与阅读
+
+文档未 `ready` 时的读取语义：`deleting` → `DOCUMENT_DELETING`；其余非 `ready`
+（uploaded／parsing／failed 等）→ `DOCUMENT_NOT_READY`（409）。`ready` 文档的
+目录、正文与位置 API 不依赖 FTS／向量索引，索引未实现时照常可用。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/documents/{id}/toc` | 目录树 |
-| GET | `/api/v1/documents/{id}/sections/{section_id}/blocks` | 按游标读取正文块 |
+| GET | `/api/v1/documents/{id}/toc` | 目录树，按 TOC 节点派生 `section_id` |
+| GET | `/api/v1/documents/{id}/sections/{section_id}/blocks?limit=&cursor=` | 按游标读取正文块；cursor 为尾 `reading_order` |
 | GET | `/api/v1/blocks/{block_id}` | Block 与章节路径 |
-| GET | `/api/v1/blocks/{block_id}/neighbors` | 前后文调试与普通阅读 |
-| GET | `/api/v1/spans/{span_id}` | 精确证据及 Locator |
+| GET | `/api/v1/blocks/{block_id}/neighbors` | 前后文调试与普通阅读（M8 实现，M3 不提供） |
+| GET | `/api/v1/spans/{span_id}` | 精确证据及 Locator；哈希校验失败返回 `SPAN_INTEGRITY_ERROR` |
 | PUT | `/api/v1/documents/{id}/position` | 保存最近阅读位置（见 7.8） |
-| GET | `/api/v1/documents/{id}/position` | 读取最近阅读位置；失效时返回 `POSITION_STALE` |
+| GET | `/api/v1/documents/{id}/position` | 读取最近阅读位置；无记录 204，失效 `POSITION_STALE` |
 
 正文 Block 响应：
 
 ```json
 {
   "id": "block_x",
+  "document_id": "doc_x",
   "section_id": "sec_x",
   "section_path": ["编", "章"],
+  "section_path_source": "toc",
   "reading_order": 0,
   "block_type": "paragraph",
+  "source_role": "primary_text",
   "text": "数据库原文",
   "source_locator": {},
-  "links": []
+  "links": [{"link_type": "footnote_ref", "target_block_id": "block_y"}]
 }
 ```
+
+- `section_path_source`：沿 TOC 推导成功为 `toc`；找不到对应 TOC 节点、退回
+  `[section.title]` 时为 `flat`（见 6.3.1）。
+- `links` 只返回已落库的内部链接；外部链接不入库（见 6.3「外部链接持久化」）。
+- `exact_text` 字段只出现在 Span 响应中，由后端按 Block 文本现算，不接受缓存或模型复述。
 
 ### 14.5 学习会话与 Run
 
@@ -1712,6 +1801,41 @@ class ConceptCard(BaseModel):
 | PATCH | `/api/v1/memories/{id}` | 创建修订 |
 | POST | `/api/v1/memories/{id}/revoke` | 撤销召回 |
 | GET | `/api/v1/export` | 导出书籍元数据、笔记和记忆，不默认导出原书 |
+
+### 14.8 笔记（EX1）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/notes` | 按 `document_id`／`work_id`／`block_id`／`status`／`note_type`／`origin` 过滤 |
+| POST | `/api/v1/notes` | 新建笔记；锚点与来源校验见 6.3「笔记锚点不变量」 |
+| GET | `/api/v1/notes/{note_id}` | 单条笔记 |
+| PATCH | `/api/v1/notes/{note_id}` | 编辑正文与状态；`origin` 不可修改 |
+| DELETE | `/api/v1/notes/{note_id}?purge=false` | 默认改为 `status=archived`；`purge=true` 才物理删除，需二次确认 |
+
+新建笔记请求：
+
+```json
+{
+  "document_id": "doc_x",
+  "work_id": "work_x",
+  "block_id": "block_x",
+  "selection_start": 3,
+  "selection_end": 12,
+  "note_type": "annotation",
+  "origin": "user",
+  "body_md": "我的理解",
+  "source_run_id": null,
+  "source_span_ids": []
+}
+```
+
+- `selection_start`／`selection_end` 可同时为空，表示整段批注；只给一端、越界、`start >= end`
+  或 `block_id` 不属于 `document_id` 时返回 `INVALID_ARGUMENTS`。
+- `origin=ai` 时必须提供 `source_run_id` 与本次 Run EvidencePacket 内的 `source_span_ids`；
+  M3 尚无 Run，服务端只校验字段一致性，跨 Run 的 Span 拒绝留待 EX3。
+- 笔记不参与证据门禁，不能被当作原文引文；`source_stale` 笔记只读展示，不自动删除。
+- `work_id` 由服务端按 `document_id → editions → works` 派生，不信任客户端传值；
+  客户端传入时只做一致性校验，不一致返回 `INVALID_ARGUMENTS`。
 
 ---
 

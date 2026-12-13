@@ -10,6 +10,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     ForeignKey,
     Index,
     Integer,
@@ -32,12 +33,27 @@ class TimestampMixin:
     )
 
 
+class Author(TimestampMixin, Base):
+    """作者规范实体（spec 6.3）。`id = "aut_" + short_digest(author_key)`。"""
+
+    __tablename__ = "authors"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    canonical_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    aliases_json: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+
+
 class Work(TimestampMixin, Base):
     __tablename__ = "works"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     author: Mapped[str] = mapped_column(String(256), nullable=False)
+    author_id: Mapped[str | None] = mapped_column(
+        ForeignKey("authors.id", ondelete="SET NULL"), index=True
+    )
+    author_key: Mapped[str | None] = mapped_column(String(256), index=True)
     language: Mapped[str | None] = mapped_column(String(16))
 
     editions: Mapped[list["Edition"]] = relationship(back_populates="work")
@@ -63,7 +79,7 @@ class Document(TimestampMixin, Base):
     __tablename__ = "documents"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    edition_id: Mapped[str] = mapped_column(
+    edition_id: Mapped[str | None] = mapped_column(
         ForeignKey("editions.id", ondelete="CASCADE"), index=True
     )
     file_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
@@ -73,6 +89,7 @@ class Document(TimestampMixin, Base):
     conversion_chain: Mapped[dict | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="uploaded")
     quality_report: Mapped[dict | None] = mapped_column(JSON)
+    toc_json: Mapped[dict | None] = mapped_column(JSON)
 
     edition: Mapped[Edition] = relationship(back_populates="documents")
     sections: Mapped[list["Section"]] = relationship(
@@ -95,6 +112,8 @@ class ImportJob(TimestampMixin, Base):
     progress: Mapped[int] = mapped_column(Integer, default=0)
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_detail: Mapped[str | None] = mapped_column(Text)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class Section(TimestampMixin, Base):
@@ -131,9 +150,12 @@ class Block(TimestampMixin, Base):
         ForeignKey("documents.id", ondelete="CASCADE"), index=True
     )
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    text_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    text_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     reading_order: Mapped[int] = mapped_column(Integer, nullable=False)
     block_type: Mapped[str] = mapped_column(String(16), nullable=False, default="paragraph")
+    source_role: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="primary_text", server_default="primary_text"
+    )
     source_locator: Mapped[dict | None] = mapped_column(JSON)
 
     section: Mapped[Section] = relationship(back_populates="blocks")
@@ -160,6 +182,10 @@ class BlockLink(TimestampMixin, Base):
     )
     link_type: Mapped[str] = mapped_column(String(32), nullable=False, default="reference")
 
+    __table_args__ = (
+        Index("uq_block_links_edge", "source_block_id", "target_block_id", "link_type", unique=True),
+    )
+
 
 class Span(TimestampMixin, Base):
     __tablename__ = "spans"
@@ -170,7 +196,7 @@ class Span(TimestampMixin, Base):
     )
     start: Mapped[int] = mapped_column(Integer, nullable=False)
     end: Mapped[int] = mapped_column(Integer, nullable=False)
-    quote_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    quote_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     source_role: Mapped[str] = mapped_column(String(32), nullable=False, default="primary_text")
     created_by_run_id: Mapped[str | None] = mapped_column(String(64))
 
@@ -285,3 +311,62 @@ class ReviewItem(TimestampMixin, Base):
     )
     due_at: Mapped[datetime | None] = mapped_column()
     state: Mapped[dict | None] = mapped_column(JSON)
+
+
+class ReadingPosition(TimestampMixin, Base):
+    """每本书一行，覆盖写（spec 7.8）。
+
+    `block_id` / `section_id` 故意不建外键：Block 删除后仍要能区分「从未保存」与
+    「位置失效」，后者返回 POSITION_STALE，不得静默回书首。
+    """
+
+    __tablename__ = "reading_positions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    section_id: Mapped[str | None] = mapped_column(String(64))
+    block_id: Mapped[str | None] = mapped_column(String(64))
+    selection_start: Mapped[int | None] = mapped_column(Integer)
+    selection_end: Mapped[int | None] = mapped_column(Integer)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class DocumentTag(TimestampMixin, Base):
+    """立场等标签（P1）；M3 只建表，不自动推断。"""
+
+    __tablename__ = "document_tags"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    tag_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str] = mapped_column(String(256), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
+
+    __table_args__ = (UniqueConstraint("document_id", "tag_type", "label"),)
+
+
+class Note(TimestampMixin, Base):
+    """用户工作区笔记（EX1）。
+
+    不挂在 documents 的级联外键上：删书时由应用层标记 source_stale，正文保留。
+    """
+
+    __tablename__ = "notes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    document_id: Mapped[str] = mapped_column(String(64), index=True)
+    work_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    block_id: Mapped[str] = mapped_column(String(64), index=True)
+    selection_start: Mapped[int | None] = mapped_column(Integer)
+    selection_end: Mapped[int | None] = mapped_column(Integer)
+    note_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
+    body_md: Mapped[str] = mapped_column(Text, nullable=False)
+    source_run_id: Mapped[str | None] = mapped_column(String(64))
+    source_span_ids: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
