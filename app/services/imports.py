@@ -32,6 +32,7 @@ from app.importers.epub import sniff_format
 from app.importers.epub_importer import EpubImporter
 from app.repository import books as books_repo
 from app.repository.db import get_session_factory
+from app.services import covers
 
 logger = logging.getLogger("app.imports")
 
@@ -152,10 +153,12 @@ class ImportService:
                     dst.write(chunk)
             file_hash = digest.hexdigest()
             fmt = sniff_format(tmp_path)
-            if fmt not in ("epub", "zip_unknown"):
+            if fmt != "epub":
+                # spec 7.1.1：不是规范 EPUB 的文件当场拒绝，不创建 documents 行，
+                # 避免书库里留下无法重试的失败记录。
                 raise BookImportError(
                     ImportErrorCode.UNSUPPORTED_FORMAT,
-                    f"不支持的格式：{fmt}（M3 只导入 EPUB）。",
+                    f"不支持的格式：{fmt}（目前只导入 EPUB）。",
                     {"format": fmt},
                 )
             ext = ".epub"
@@ -463,9 +466,13 @@ class ImportService:
             # 索引阶段在 M6/M7 落地前是空操作；正文可用性不依赖索引。
             with get_session_factory()() as session:
                 persist_started = time.monotonic()
-                books_repo.persist_parsed_book(session, parsed, source_path=source_path)
+                document = books_repo.persist_parsed_book(session, parsed, source_path=source_path)
                 session.commit()
                 self._report_persist_ms = int((time.monotonic() - persist_started) * 1000)
+                # 封面是派生数据：写入失败只记日志，不改变导入结果（spec 7.2）。
+                covers.store_cover(
+                    self._settings, document, parsed.cover_href, source_path
+                )
 
             if self._cancel_pending(job_id):
                 return self._cancel_job(job_id)

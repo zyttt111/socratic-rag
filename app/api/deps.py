@@ -9,6 +9,7 @@ from collections.abc import Iterator
 
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.domain.enums import DocumentStatus
 from app.importers.base import TocNode, section_id_for
 from app.repository import books as books_repo
@@ -23,6 +24,7 @@ from app.repository.models import (
     Section,
     Work,
 )
+from app.services.covers import cover_file
 from app.services.errors import ServiceError
 
 
@@ -83,6 +85,11 @@ def document_payload(session: Session, document: Document, *, detail: bool = Fal
         "file_format": document.file_format,
         "parser_version": document.parser_version,
         "status": document.status,
+        "cover_url": (
+            f"/api/v1/documents/{document.id}/cover"
+            if cover_file(get_settings(), document)
+            else None
+        ),
         "quality": quality_summary(document),
         "created_at": document.created_at.isoformat() if document.created_at else None,
         "updated_at": document.updated_at.isoformat() if document.updated_at else None,

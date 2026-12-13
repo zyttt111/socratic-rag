@@ -17,11 +17,13 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import get_settings
@@ -178,14 +180,43 @@ def register_routes(app: FastAPI) -> None:
         }
 
 
+class SpaStaticFiles(StaticFiles):
+    """前端路由（如 /library、/read/xxx）刷新时回退到 index.html。
+
+    - 带扩展名且不存在的路径仍返回 404，避免把缺失的资源请求回退成页面；
+    - `/api/*`、`/docs`、`/redoc` 等非页面前缀不回退，未匹配的 API 路径必须保持
+      404 错误信封（spec 14.1），不能被吞成 HTML；
+    - Starlette 在文件不存在时抛 `HTTPException`（而不是返回 404 响应），两种形态都要处理。
+    """
+
+    NON_PAGE_PREFIXES = {"api", "docs", "redoc"}
+
+    @classmethod
+    def is_page_route(cls, path: str) -> bool:
+        if "." in PurePosixPath(path).name:
+            return False
+        first = path.split("/", 1)[0]
+        return first not in cls.NON_PAGE_PREFIXES
+
+    async def get_response(self, path: str, scope):  # noqa: ANN001, ANN202
+        is_page = self.is_page_route(path)
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404 or not is_page:
+                raise
+            return await super().get_response("index.html", scope)
+        if response.status_code == 404 and is_page:
+            return await super().get_response("index.html", scope)
+        return response
+
+
 def mount_frontend(app: FastAPI) -> None:
     """存在前端构建产物时托管静态文件；否则根路径给出可操作提示。"""
     settings = get_settings()
     dist = settings.app_frontend_dist
     if (dist / "index.html").exists():
-        from fastapi.staticfiles import StaticFiles
-
-        app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
+        app.mount("/", SpaStaticFiles(directory=dist, html=True), name="frontend")
     else:
 
         @app.get("/")

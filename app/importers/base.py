@@ -232,6 +232,7 @@ class ParsedBook(BaseModel):
     language: str | None = None
     rights: str | None = None
     source_note: str | None = None
+    cover_href: str | None = None      # 封面图片在 EPUB 内的 OPF 相对路径；无封面为 None
     toc: list[TocNode] = Field(default_factory=list)
     toc_source: Literal["nav", "ncx", "spine"] = "spine"
     sections: list[ParsedSection] = Field(default_factory=list)

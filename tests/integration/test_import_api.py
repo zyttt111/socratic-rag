@@ -6,6 +6,7 @@
 
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -186,17 +187,42 @@ def test_corrupt_file_fails_without_partial_rows(api: TestClient, tmp_path: Path
     assert body["error"]["code"] == "UNSUPPORTED_FORMAT"
     assert "Traceback" not in str(body)
 
-    # 损坏但仍是 ZIP 的容错路径：截断的 EPUB 必须给出导入错误而非堆栈
+    # 非规范 EPUB 在上传阶段即拒绝（spec 7.1.1），不进入 Job，也不留下任何记录
     raw = ENGLISH.read_bytes()
     truncated_path = tmp_path / "generated_truncated.epub"
     truncated_path.write_bytes(raw[: len(raw) // 2])
     code, body = _upload(api, truncated_path)
-    assert code in (400, 415)
-    assert body["error"]["code"] in {"UNSUPPORTED_FORMAT", "INVALID_EPUB"}
+    assert code == 415
+    assert body["error"]["code"] == "UNSUPPORTED_FORMAT"
+
+    plain_zip_path = tmp_path / "generated_plain.zip"
+    with zipfile.ZipFile(plain_zip_path, "w") as zf:
+        zf.writestr("hello.txt", "not a book")
+    code, body = _upload(api, plain_zip_path)
+    assert code == 415
+    assert body["error"]["code"] == "UNSUPPORTED_FORMAT"
+
     with repo_db.get_session_factory()() as session:
-        # 失败上传不留下任何 Block
-        for document in session.query(Document).all():
-            assert document.status in (DocumentStatus.FAILED.value,) or document.id.startswith("doc_")
+        assert session.query(Document).count() == 0
+        assert session.query(ImportJob).count() == 0
+    originals = get_settings().originals_dir
+    assert not any(originals.glob("*.epub"))
+    assert not any((originals / ".tmp").glob("*.part"))
+
+
+def test_mimetype_valid_but_broken_epub_fails_in_job(api: TestClient, tmp_path: Path):  # noqa: ANN001
+    """mimetype 合规但结构损坏：进入 Job 并以 INVALID_EPUB 失败，可重试、可删除。"""
+    broken_path = tmp_path / "generated_broken.epub"
+    with zipfile.ZipFile(broken_path, "w") as zf:
+        zf.writestr(
+            zipfile.ZipInfo("mimetype"), "application/epub+zip", compress_type=zipfile.ZIP_STORED
+        )
+    code, body = _upload(api, broken_path)
+    assert code == 202, body
+    job = _wait_for_job(api, body["job_id"])
+    assert job["status"] == "failed"
+    assert job["error_code"] == "INVALID_EPUB"
+    assert job["error_message"]
 
 
 def test_upload_too_large_is_rejected(api: TestClient, monkeypatch):  # noqa: ANN001
@@ -646,6 +672,63 @@ def test_delete_source_file_only_when_requested(api: TestClient, tmp_data_dir): 
 
     api.delete(f"/api/v1/documents/{document_id}?delete_source=true")
     assert not (tmp_data_dir / "originals" / originals[0].name).exists()
+
+
+# ---------------------------------------------------------------------------
+# 封面派生数据（M4）——样本运行时生成，仓库不跟踪书籍二进制
+# ---------------------------------------------------------------------------
+
+
+def test_cover_endpoint_serves_extracted_image(api: TestClient, tmp_data_dir, epub_builder):  # noqa: ANN001
+    result = _import_ready(api, epub_builder.build(cover="epub2"))
+    document_id = result["document_id"]
+
+    document = api.get(f"/api/v1/documents/{document_id}").json()
+    assert document["cover_url"] == f"/api/v1/documents/{document_id}/cover"
+    listed = api.get("/api/v1/documents").json()["items"][0]
+    assert listed["cover_url"] == document["cover_url"]
+
+    response = api.get(f"/api/v1/documents/{document_id}/cover")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert "max-age" in response.headers.get("cache-control", "")
+
+    stored = list((tmp_data_dir / "covers").glob("*.png"))
+    assert len(stored) == 1
+    assert stored[0].read_bytes() == response.content
+
+
+def test_delete_document_removes_derived_cover(api: TestClient, tmp_data_dir, epub_builder):  # noqa: ANN001
+    result = _import_ready(api, epub_builder.build(cover="epub3"))
+    document_id = result["document_id"]
+    assert api.get(f"/api/v1/documents/{document_id}/cover").status_code == 200
+
+    api.delete(f"/api/v1/documents/{document_id}")
+    assert not list((tmp_data_dir / "covers").glob("*.png"))
+    # 源文件默认保留
+    assert list((tmp_data_dir / "originals").glob("*.epub"))
+
+
+def test_cover_endpoint_returns_404_for_book_without_cover(api: TestClient, epub_builder):  # noqa: ANN001
+    result = _import_ready(api, epub_builder.build(cover="none"))
+    document_id = result["document_id"]
+    response = api.get(f"/api/v1/documents/{document_id}/cover")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "COVER_NOT_FOUND"
+
+
+def test_documents_without_cover_report_null_cover_url(api: TestClient, epub_builder):  # noqa: ANN001
+    """无封面书：payload 中 cover_url 为 null（前端据此显示占位卡）。"""
+    result = _import_ready(api, epub_builder.build(cover="none"))
+    document = api.get(f"/api/v1/documents/{result['document_id']}").json()
+    assert document["cover_url"] is None
+    assert api.get(f"/api/v1/documents/{result['document_id']}/cover").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 删除与幂等
+# ---------------------------------------------------------------------------
 
 
 def test_read_apis_return_document_not_ready_for_failed(api: TestClient):  # noqa: ANN001

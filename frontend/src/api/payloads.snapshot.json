@@ -1,0 +1,191 @@
+{
+  "author": [
+    "aliases",
+    "canonical_name",
+    "document_count",
+    "id",
+    "status",
+    "work_count"
+  ],
+  "block": [
+    "block_type",
+    "document_id",
+    "id",
+    "links",
+    "reading_order",
+    "section_id",
+    "section_path",
+    "section_path_source",
+    "source_locator",
+    "source_role",
+    "text"
+  ],
+  "capabilities": [
+    "calibre_path_configured",
+    "embedding",
+    "epub",
+    "exact_index",
+    "llm",
+    "mobi",
+    "vector_index"
+  ],
+  "deleteDocumentResult": [
+    "already_deleted",
+    "deleted",
+    "document_id",
+    "log_id",
+    "partial",
+    "source_deleted",
+    "warnings"
+  ],
+  "document": [
+    "author_key",
+    "author_name",
+    "cover_url",
+    "created_at",
+    "edition_id",
+    "file_format",
+    "id",
+    "parser_version",
+    "quality",
+    "status",
+    "translator",
+    "updated_at",
+    "work_id",
+    "work_title"
+  ],
+  "documentDetail": [
+    "author_key",
+    "author_name",
+    "conversion_chain",
+    "cover_url",
+    "created_at",
+    "edition_id",
+    "file_format",
+    "file_hash",
+    "id",
+    "parser_version",
+    "quality",
+    "quality_report",
+    "status",
+    "toc_source",
+    "translator",
+    "updated_at",
+    "work_id",
+    "work_title"
+  ],
+  "health": [
+    "data_dir_writable",
+    "database",
+    "frontend_built",
+    "migrations",
+    "sqlite_version",
+    "status"
+  ],
+  "importJob": [
+    "created_at",
+    "document_id",
+    "duplicate",
+    "error_code",
+    "error_message",
+    "job_id",
+    "log_id",
+    "progress",
+    "quality",
+    "stage",
+    "status",
+    "updated_at",
+    "warnings"
+  ],
+  "jobStatus": [
+    "document_id",
+    "error_code",
+    "job_id",
+    "progress",
+    "stage",
+    "status"
+  ],
+  "note": [
+    "block_id",
+    "body_md",
+    "created_at",
+    "document_id",
+    "id",
+    "note_type",
+    "origin",
+    "revision",
+    "selection_end",
+    "selection_start",
+    "source_run_id",
+    "source_span_ids",
+    "status",
+    "updated_at",
+    "work_id"
+  ],
+  "position": [
+    "block_id",
+    "block_text",
+    "document_id",
+    "pinned",
+    "section_id",
+    "selection_end",
+    "selection_start",
+    "updated_at"
+  ],
+  "quality": [
+    "author_resolution",
+    "block_count",
+    "index_status",
+    "note_role_resolution",
+    "section_count",
+    "warning_count"
+  ],
+  "qualityReport": [
+    "author_resolution",
+    "block_count",
+    "duplicate_blocks",
+    "empty_sections",
+    "image_count",
+    "index_status",
+    "note_role_resolution",
+    "orphan_notes",
+    "section_count",
+    "table_count",
+    "unhandled_html_tags",
+    "unmatched_toc_items",
+    "warnings"
+  ],
+  "sectionBlocks": [
+    "document_id",
+    "items",
+    "next_cursor",
+    "section_id",
+    "section_title"
+  ],
+  "tocNode": [
+    "children",
+    "fragment",
+    "href",
+    "order",
+    "section_id",
+    "title"
+  ],
+  "uploadResult": [
+    "document_id",
+    "duplicate",
+    "job_id",
+    "message",
+    "status"
+  ],
+  "work": [
+    "author",
+    "author_id",
+    "author_key",
+    "author_status",
+    "document_count",
+    "document_ids",
+    "id",
+    "language",
+    "title"
+  ]
+}

@@ -1,0 +1,223 @@
+/** 后端响应类型（DEVELOPMENT_SPEC 14.2–14.4、14.8）。
+
+ * 字段与 app/api/deps.py、app/services/notes.py 的实际返回一一对应；
+ * payload-keys.json 加 test_frontend_contract.py 防止两边漂移。
+ */
+
+export interface Health {
+  status: string;
+  database: string;
+  migrations: string;
+  data_dir_writable: boolean;
+  frontend_built: boolean;
+  sqlite_version: string;
+}
+
+export interface Capabilities {
+  epub: boolean;
+  mobi: boolean;
+  calibre_path_configured: boolean;
+  embedding: boolean;
+  llm: boolean;
+  vector_index: string;
+  exact_index: string;
+}
+
+export interface Work {
+  id: string;
+  title: string;
+  author: string | null;
+  author_id: string | null;
+  author_key: string | null;
+  author_status: string | null;
+  language: string | null;
+  document_count: number;
+  document_ids: string[];
+}
+
+export interface Author {
+  id: string;
+  canonical_name: string;
+  aliases: string[];
+  status: string;
+  work_count: number;
+  document_count: number;
+}
+
+export interface QualitySummary {
+  block_count: number;
+  section_count: number;
+  author_resolution: string | null;
+  note_role_resolution: string | null;
+  index_status: string;
+  warning_count: number;
+}
+
+export interface DocumentSummary {
+  id: string;
+  work_id: string | null;
+  work_title: string | null;
+  author_key: string | null;
+  author_name: string | null;
+  edition_id: string | null;
+  translator: string | null;
+  file_format: string;
+  parser_version: string;
+  status: string;
+  /** 封面派生的 API 路径；无封面为 null，前端用书名占位卡（spec 7.2）。 */
+  cover_url: string | null;
+  quality: QualitySummary;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface QualityReport {
+  section_count: number;
+  block_count: number;
+  empty_sections: string[];
+  duplicate_blocks: string[];
+  unmatched_toc_items: string[];
+  orphan_notes: string[];
+  unhandled_html_tags: Record<string, number>;
+  image_count: number;
+  table_count: number;
+  author_resolution: string;
+  note_role_resolution: string;
+  index_status: string;
+  warnings: string[];
+}
+
+export interface DocumentDetail extends DocumentSummary {
+  file_hash: string;
+  conversion_chain: unknown;
+  quality_report: QualityReport;
+  toc_source: string;
+}
+
+export interface TocNode {
+  title: string;
+  href: string | null;
+  fragment: string | null;
+  order: number;
+  section_id: string | null;
+  children: TocNode[];
+}
+
+export interface TocResponse {
+  document_id: string;
+  toc_source: string;
+  nodes: TocNode[];
+}
+
+export interface BlockLink {
+  link_type: string;
+  target_block_id: string;
+}
+
+export interface Block {
+  id: string;
+  document_id: string;
+  section_id: string;
+  section_path: string[];
+  section_path_source: string;
+  reading_order: number;
+  block_type: string;
+  source_role: string;
+  text: string;
+  source_locator: Record<string, unknown>;
+  links: BlockLink[];
+}
+
+export interface SectionBlocks {
+  document_id: string;
+  section_id: string;
+  section_title: string;
+  items: Block[];
+  next_cursor: number | null;
+}
+
+export interface ReadingPosition {
+  document_id: string;
+  section_id: string;
+  block_id: string;
+  selection_start: number | null;
+  selection_end: number | null;
+  pinned: boolean;
+  updated_at: string | null;
+  block_text: string | null;
+}
+
+export interface ImportJob {
+  job_id: string;
+  document_id: string | null;
+  status: string;
+  stage: string;
+  progress: number;
+  error_code: string | null;
+  error_message: string | null;
+  log_id: string;
+  duplicate: boolean;
+  quality: QualitySummary | null;
+  warnings: string[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface UploadResult {
+  job_id: string;
+  document_id: string;
+  status: string;
+  duplicate: boolean;
+  message: string | null;
+}
+
+export interface JobStatusResult {
+  job_id: string;
+  document_id: string | null;
+  status: string;
+  stage: string;
+  progress: number;
+  error_code: string | null;
+}
+
+export interface DeleteDocumentResult {
+  document_id: string;
+  deleted: boolean;
+  source_deleted: boolean;
+  partial: boolean;
+  warnings: string[];
+  already_deleted: boolean;
+  log_id: string;
+}
+
+export type NoteType = "excerpt" | "annotation" | "question" | "ai_summary";
+export type NoteOrigin = "user" | "ai";
+export type NoteStatus = "active" | "source_stale" | "archived";
+
+export interface Note {
+  id: string;
+  document_id: string;
+  work_id: string | null;
+  block_id: string;
+  selection_start: number | null;
+  selection_end: number | null;
+  note_type: NoteType;
+  origin: NoteOrigin;
+  body_md: string;
+  source_run_id: string | null;
+  source_span_ids: string[];
+  status: NoteStatus;
+  revision: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface NoteInput {
+  document_id: string;
+  block_id: string;
+  note_type: NoteType;
+  origin: NoteOrigin;
+  body_md: string;
+  selection_start?: number | null;
+  selection_end?: number | null;
+}

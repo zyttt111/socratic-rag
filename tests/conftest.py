@@ -1,4 +1,8 @@
-"""测试夹具：临时数据目录 + 迁移后的内存 SQLite。"""
+"""测试夹具：临时数据目录 + 迁移后的内存 SQLite。
+
+`epub_builder` 用于封面等需要在临时目录构造 EPUB 的测试：仓库不跟踪书籍二进制，
+测试样本在运行时由 `tests.epub_samples` 生成。
+"""
 
 import pytest
 import sqlalchemy as sa
@@ -8,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.config import PROJECT_ROOT, get_settings
 from app.repository import db as repo_db
+from tests.epub_samples import EpubBuilder
 
 
 def _alembic_config(url: str) -> Config:
@@ -54,3 +59,8 @@ def client(tmp_data_dir):
 
     with TestClient(create_app()) as c:
         yield c
+
+
+@pytest.fixture
+def epub_builder(tmp_path):
+    return EpubBuilder(tmp_path)

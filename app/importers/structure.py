@@ -29,6 +29,11 @@ XHTML_NS = "http://www.w3.org/1999/xhtml"
 
 ReadMember = Callable[[str], bytes]
 
+# 封面只接受位图；SVG 即使安全也不引入额外解析面（spec 7.2 封面条款）。
+COVER_MEDIA_TYPES = frozenset(
+    {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/tiff"}
+)
+
 _SAFE_XML = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
 
 
@@ -59,6 +64,7 @@ class Structure:
     spine: list[SpineItem]
     nav_href: str | None
     ncx_href: str | None
+    cover_href: str | None = None   # 封面图片的 OPF 相对路径（EPUB2 meta 或 EPUB3 cover-image）
     warnings: list[str] = field(default_factory=list)
 
     def content_hrefs(self) -> list[str]:
@@ -174,6 +180,35 @@ def _creator_refs(metadata: etree._Element | None) -> list[CreatorRef]:
     return creators
 
 
+def _cover_href_from_meta(metadata: etree._Element, manifest: dict[str, ManifestItem]) -> str | None:
+    """EPUB2：`<meta name="cover" content="<item id>">` 指向封面图片。"""
+    for meta in metadata.findall(f"{{{OPF_NS}}}meta"):
+        if (meta.get("name") or "").lower() != "cover":
+            continue
+        item_id = meta.get("content") or ""
+        item = manifest.get(item_id)
+        if item is not None and item.media_type in COVER_MEDIA_TYPES:
+            return item.href
+    return None
+
+
+def resolve_cover_href(
+    metadata: etree._Element | None,
+    manifest: dict[str, ManifestItem],
+) -> str | None:
+    """按 EPUB3 `properties=cover-image` → EPUB2 `<meta name=cover>` 顺序取封面图片。
+
+    不接受 SVG：即使 `<img>` 不执行脚本，也不为封面引入 SVG 解析面（spec 7.2）。
+    都不命中返回 None，前端用书名占位卡；不猜测、不把第一张图片当封面。
+    """
+    if metadata is None:
+        return None
+    for item in manifest.values():
+        if "cover-image" in item.properties and item.media_type in COVER_MEDIA_TYPES:
+            return item.href
+    return _cover_href_from_meta(metadata, manifest)
+
+
 def read_opf(read: ReadMember, opf_path: str) -> Structure:
     raw = read(opf_path)
     try:
@@ -242,6 +277,7 @@ def read_opf(read: ReadMember, opf_path: str) -> Structure:
         (m.href for m in manifest.values() if m.media_type == "application/x-dtbncx+xml"),
         None,
     )
+    cover_href = resolve_cover_href(metadata, manifest)
 
     return Structure(
         opf_path=opf_path,
@@ -255,6 +291,7 @@ def read_opf(read: ReadMember, opf_path: str) -> Structure:
         spine=spine,
         nav_href=nav_href,
         ncx_href=ncx_href,
+        cover_href=cover_href,
         warnings=warnings,
     )
 

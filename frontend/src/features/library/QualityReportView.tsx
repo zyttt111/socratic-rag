@@ -1,0 +1,89 @@
+import { errorText } from "../../api/client";
+import { useDocumentDetail } from "../../api/queries";
+
+const AUTHOR_RESOLUTION_LABELS: Record<string, string> = {
+  ok: "已识别作者",
+  missing: "缺少作者信息",
+  fallback: "使用回退作者名",
+};
+
+const INDEX_STATUS_LABELS: Record<string, string> = {
+  pending: "尚未建立（检索索引在后续版本提供）",
+  ready: "已建立",
+  degraded: "部分建立，精确检索仍可用",
+};
+
+function Section({ title, lines }: { title: string; lines: string[] }) {
+  if (lines.length === 0) return null;
+  return (
+    <div className="report-group">
+      <h4>{title}</h4>
+      <ul>
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** 解析质量报告：数值全部来自后端真实解析结果（spec 7.4）。 */
+export function QualityReportView({ documentId }: { documentId: string }) {
+  const detail = useDocumentDetail(documentId);
+  if (detail.isPending) {
+    return <p className="muted">正在读取解析报告…</p>;
+  }
+  if (detail.error || !detail.data) {
+    return <p className="error">无法读取解析报告：{errorText(detail.error)}</p>;
+  }
+  const report = detail.data.quality_report;
+  return (
+    <div className="quality-report">
+      <dl className="report-summary">
+        <div>
+          <dt>章节</dt>
+          <dd>{report.section_count}</dd>
+        </div>
+        <div>
+          <dt>正文段落</dt>
+          <dd>{report.block_count}</dd>
+        </div>
+        <div>
+          <dt>图片 / 表格</dt>
+          <dd>
+            {report.image_count} / {report.table_count}
+          </dd>
+        </div>
+        <div>
+          <dt>作者信息</dt>
+          <dd>{AUTHOR_RESOLUTION_LABELS[report.author_resolution] ?? report.author_resolution}</dd>
+        </div>
+        <div>
+          <dt>注释角色</dt>
+          <dd>{report.note_role_resolution === "ok" ? "已识别" : "未识别"}</dd>
+        </div>
+        <div>
+          <dt>目录来源</dt>
+          <dd>{detail.data.toc_source}</dd>
+        </div>
+        <div>
+          <dt>检索索引</dt>
+          <dd>{INDEX_STATUS_LABELS[report.index_status] ?? report.index_status}</dd>
+        </div>
+      </dl>
+      <Section title="解析提示" lines={report.warnings} />
+      <Section title="空章节" lines={report.empty_sections} />
+      <Section title="目录中未能对应正文的条目" lines={report.unmatched_toc_items} />
+      <Section title="重复段落" lines={report.duplicate_blocks} />
+      <Section title="未归属的注释" lines={report.orphan_notes} />
+      <p className="muted">
+        解析器版本：{detail.data.parser_version}
+        {Object.keys(report.unhandled_html_tags).length > 0
+          ? `；未处理的 HTML 标签：${Object.entries(report.unhandled_html_tags)
+              .map(([tag, count]) => `${tag} × ${count}`)
+              .join("、")}`
+          : ""}
+      </p>
+    </div>
+  );
+}

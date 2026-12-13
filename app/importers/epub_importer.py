@@ -218,6 +218,7 @@ class EpubImporter:
             language=structure.language,
             rights=structure.rights,
             source_note=structure.source_note,
+            cover_href=structure.cover_href,
             toc=toc,
             toc_source=toc_source,
             sections=pass_.sections,

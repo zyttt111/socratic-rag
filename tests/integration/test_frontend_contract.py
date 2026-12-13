@@ -1,0 +1,126 @@
+"""前后端契约防漂移（M4）。
+
+后端接口返回普通 dict，OpenAPI 里没有响应 schema，所以用另一条路保证
+`frontend/src/api/types.ts` 与真实响应一致：
+
+1. 本测试用真实 API 调用取得各类响应，记录顶层字段集合；
+2. 与 `frontend/src/api/payloads.snapshot.json` 比对（后端一侧的守卫）；
+3. 前端 `payloadKeys.ts` 以 `Record<keyof T, true>` 把每个类型的字段写成常量，
+   Vitest 再与同一份 snapshot 比对（前端一侧的守卫）。
+
+契约有意变更时，先更新 DEVELOPMENT_SPEC，再执行：
+    UPDATE_FRONTEND_SNAPSHOT=1 uv run pytest -q tests/integration/test_frontend_contract.py
+"""
+
+import json
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import PROJECT_ROOT
+from tests.integration.test_import_api import _import_ready, _upload
+
+FIXTURES = PROJECT_ROOT / "tests" / "fixtures"
+ENGLISH = FIXTURES / "plato_republic_jowett_excerpt.epub"
+CHINESE = FIXTURES / "zhuangzi_inner_chapters_excerpt.epub"
+SNAPSHOT = PROJECT_ROOT / "frontend" / "src" / "api" / "payloads.snapshot.json"
+
+
+@pytest.fixture
+def api(client: TestClient, migrated_engine):  # noqa: ANN001
+    return client
+
+
+def _first_toc_node(nodes: list) -> dict:
+    for node in nodes:
+        if node["section_id"] is not None:
+            return node
+    for node in nodes:
+        found = _first_toc_node(node["children"])
+        if found:
+            return found
+    return {}
+
+
+def _record(api: TestClient) -> dict[str, list[str]]:
+    imported = _import_ready(api, ENGLISH)
+    document_id = imported["document_id"]
+    job = imported["job"]
+
+    payloads: dict[str, dict] = {}
+    payloads["health"] = api.get("/api/v1/health").json()
+    payloads["capabilities"] = api.get("/api/v1/capabilities").json()
+    payloads["work"] = api.get("/api/v1/works").json()["items"][0]
+    payloads["author"] = api.get("/api/v1/authors").json()["items"][0]
+    payloads["document"] = api.get("/api/v1/documents").json()["items"][0]
+    detail = api.get(f"/api/v1/documents/{document_id}").json()
+    payloads["documentDetail"] = detail
+    payloads["quality"] = detail["quality"]
+    payloads["qualityReport"] = detail["quality_report"]
+    payloads["tocNode"] = _first_toc_node(
+        api.get(f"/api/v1/documents/{document_id}/toc").json()["nodes"]
+    )
+    section_id = payloads["tocNode"]["section_id"]
+    blocks = api.get(f"/api/v1/documents/{document_id}/sections/{section_id}/blocks?limit=3").json()
+    payloads["sectionBlocks"] = blocks
+    payloads["block"] = blocks["items"][0]
+
+    block_id = blocks["items"][0]["id"]
+    api.put(
+        f"/api/v1/documents/{document_id}/position",
+        json={"section_id": section_id, "block_id": block_id},
+    )
+    payloads["position"] = api.get(f"/api/v1/documents/{document_id}/position").json()
+
+    payloads["importJob"] = job
+    code, upload_body = _upload(api, ENGLISH)
+    assert code == 200, upload_body
+    payloads["uploadResult"] = upload_body
+    payloads["jobStatus"] = api.delete(f"/api/v1/imports/{job['job_id']}").json()
+
+    note = api.post(
+        "/api/v1/notes",
+        json={
+            "document_id": document_id,
+            "block_id": block_id,
+            "selection_start": 0,
+            "selection_end": 5,
+            "note_type": "annotation",
+            "origin": "user",
+            "body_md": "契约测试笔记",
+        },
+    )
+    assert note.status_code == 201, note.text
+    payloads["note"] = note.json()
+
+    other = _import_ready(api, CHINESE)
+    deleted = api.delete(f"/api/v1/documents/{other['document_id']}")
+    assert deleted.status_code == 200, deleted.text
+    payloads["deleteDocumentResult"] = deleted.json()
+    return {name: sorted(payload) for name, payload in payloads.items()}
+
+
+def test_backend_payload_keys_match_frontend_snapshot(api: TestClient):  # noqa: ANN001
+    recorded = _record(api)
+    if os.environ.get("UPDATE_FRONTEND_SNAPSHOT") == "1":
+        SNAPSHOT.write_text(
+            json.dumps(recorded, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    expected = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    assert recorded == expected, (
+        "后端响应字段与前端契约快照不一致。\n"
+        "若为有意的契约变更：先更新 DEVELOPMENT_SPEC，再用 "
+        "UPDATE_FRONTEND_SNAPSHOT=1 重跑本测试并提交快照。"
+    )
+
+
+def test_payload_snapshot_covers_every_frontend_type():  # noqa: ANN001
+    """snapshot 中出现的名称必须都在前端 payloadKeys.ts 里有对应类型（反向遗漏检查）。"""
+    source = (PROJECT_ROOT / "frontend" / "src" / "api" / "payloadKeys.ts").read_text(
+        encoding="utf-8"
+    )
+    names = set(json.loads(SNAPSHOT.read_text(encoding="utf-8")))
+    missing = [name for name in sorted(names) if f"  {name},\n" not in source]
+    assert not missing, f"payloadKeys.ts 缺少这些类型：{missing}"

@@ -1,0 +1,242 @@
+/** 前端类型与后端响应字段的防漂移检查（编译期一侧）。
+
+ * 每个常量的类型是 `Record<keyof T, true>`：TS 类型缺字段或多字段都会在这里编译失败。
+ * payloadKeys.test.ts 再把这些键与 payloads.snapshot.json（由后端真实响应录得）逐项比对。
+ */
+
+import type {
+  Author,
+  Block,
+  Capabilities,
+  DeleteDocumentResult,
+  DocumentDetail,
+  DocumentSummary,
+  Health,
+  ImportJob,
+  JobStatusResult,
+  Note,
+  QualityReport,
+  QualitySummary,
+  ReadingPosition,
+  SectionBlocks,
+  TocNode,
+  UploadResult,
+  Work,
+} from "./types";
+
+const health: Record<keyof Health, true> = {
+  status: true,
+  database: true,
+  migrations: true,
+  data_dir_writable: true,
+  frontend_built: true,
+  sqlite_version: true,
+};
+
+const capabilities: Record<keyof Capabilities, true> = {
+  epub: true,
+  mobi: true,
+  calibre_path_configured: true,
+  embedding: true,
+  llm: true,
+  vector_index: true,
+  exact_index: true,
+};
+
+const work: Record<keyof Work, true> = {
+  id: true,
+  title: true,
+  author: true,
+  author_id: true,
+  author_key: true,
+  author_status: true,
+  language: true,
+  document_count: true,
+  document_ids: true,
+};
+
+const author: Record<keyof Author, true> = {
+  id: true,
+  canonical_name: true,
+  aliases: true,
+  status: true,
+  work_count: true,
+  document_count: true,
+};
+
+const document: Record<keyof DocumentSummary, true> = {
+  id: true,
+  work_id: true,
+  work_title: true,
+  author_key: true,
+  author_name: true,
+  edition_id: true,
+  translator: true,
+  file_format: true,
+  parser_version: true,
+  status: true,
+  cover_url: true,
+  quality: true,
+  created_at: true,
+  updated_at: true,
+};
+
+const documentDetail: Record<keyof DocumentDetail, true> = {
+  ...document,
+  file_hash: true,
+  conversion_chain: true,
+  quality_report: true,
+  toc_source: true,
+};
+
+const quality: Record<keyof QualitySummary, true> = {
+  block_count: true,
+  section_count: true,
+  author_resolution: true,
+  note_role_resolution: true,
+  index_status: true,
+  warning_count: true,
+};
+
+const qualityReport: Record<keyof QualityReport, true> = {
+  section_count: true,
+  block_count: true,
+  empty_sections: true,
+  duplicate_blocks: true,
+  unmatched_toc_items: true,
+  orphan_notes: true,
+  unhandled_html_tags: true,
+  image_count: true,
+  table_count: true,
+  author_resolution: true,
+  note_role_resolution: true,
+  index_status: true,
+  warnings: true,
+};
+
+const tocNode: Record<keyof TocNode, true> = {
+  title: true,
+  href: true,
+  fragment: true,
+  order: true,
+  section_id: true,
+  children: true,
+};
+
+const block: Record<keyof Block, true> = {
+  id: true,
+  document_id: true,
+  section_id: true,
+  section_path: true,
+  section_path_source: true,
+  reading_order: true,
+  block_type: true,
+  source_role: true,
+  text: true,
+  source_locator: true,
+  links: true,
+};
+
+const sectionBlocks: Record<keyof SectionBlocks, true> = {
+  document_id: true,
+  section_id: true,
+  section_title: true,
+  items: true,
+  next_cursor: true,
+};
+
+const position: Record<keyof ReadingPosition, true> = {
+  document_id: true,
+  section_id: true,
+  block_id: true,
+  selection_start: true,
+  selection_end: true,
+  pinned: true,
+  updated_at: true,
+  block_text: true,
+};
+
+const importJob: Record<keyof ImportJob, true> = {
+  job_id: true,
+  document_id: true,
+  status: true,
+  stage: true,
+  progress: true,
+  error_code: true,
+  error_message: true,
+  log_id: true,
+  duplicate: true,
+  quality: true,
+  warnings: true,
+  created_at: true,
+  updated_at: true,
+};
+
+const uploadResult: Record<keyof UploadResult, true> = {
+  job_id: true,
+  document_id: true,
+  status: true,
+  duplicate: true,
+  message: true,
+};
+
+const jobStatus: Record<keyof JobStatusResult, true> = {
+  job_id: true,
+  document_id: true,
+  status: true,
+  stage: true,
+  progress: true,
+  error_code: true,
+};
+
+const deleteDocumentResult: Record<keyof DeleteDocumentResult, true> = {
+  document_id: true,
+  deleted: true,
+  source_deleted: true,
+  partial: true,
+  warnings: true,
+  already_deleted: true,
+  log_id: true,
+};
+
+const note: Record<keyof Note, true> = {
+  id: true,
+  document_id: true,
+  work_id: true,
+  block_id: true,
+  selection_start: true,
+  selection_end: true,
+  note_type: true,
+  origin: true,
+  body_md: true,
+  source_run_id: true,
+  source_span_ids: true,
+  status: true,
+  revision: true,
+  created_at: true,
+  updated_at: true,
+};
+
+const lists = {
+  health,
+  capabilities,
+  work,
+  author,
+  document,
+  documentDetail,
+  quality,
+  qualityReport,
+  tocNode,
+  block,
+  sectionBlocks,
+  position,
+  importJob,
+  uploadResult,
+  jobStatus,
+  deleteDocumentResult,
+  note,
+};
+
+export const payloadKeys: Record<string, string[]> = Object.fromEntries(
+  Object.entries(lists).map(([name, value]) => [name, Object.keys(value).sort()]),
+);

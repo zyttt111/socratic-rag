@@ -23,9 +23,11 @@ from app.api.deps import (
     toc_payload,
     work_payload,
 )
+from app.config import get_settings
 from app.domain.enums import DocumentStatus
 from app.domain.spans import slice_span, verify_span
 from app.repository import books as books_repo
+from app.services import covers
 from app.services import deletions as deletion_log
 from app.services import imports as import_service
 from app.services.errors import ServiceError
@@ -122,6 +124,21 @@ def read_document(document_id: str, session: Session = Depends(get_session)):  #
     return document_payload(session, document, detail=True)
 
 
+@router.get("/documents/{document_id}/cover")
+def read_document_cover(document_id: str, session: Session = Depends(get_session)):  # noqa: B008
+    """封面以文件派生，不进数据库（spec 7.2）。无封面返回 404，前端回退占位卡。"""
+    document = require_document(session, document_id)
+    found = covers.cover_file(get_settings(), document)
+    if found is None:
+        raise ServiceError("COVER_NOT_FOUND", "这本书没有可用的封面。", 404)
+    path, media_type = found
+    return Response(
+        content=path.read_bytes(),
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 @router.patch("/documents/{document_id}")
 def patch_document(
     document_id: str,
@@ -152,8 +169,6 @@ def delete_document(
     delete_source: bool = False,
     session: Session = Depends(get_session),  # noqa: B008
 ):
-    from app.config import get_settings
-
     settings = get_settings()
     log_id = f"del_{time.time_ns()}"
     document = books_repo.get_document(session, document_id)
@@ -180,6 +195,7 @@ def delete_document(
     deletion_log.record_deletion(settings, document_id, log_id)
 
     warnings = ["索引清理尚未实现（M6/M7），本次只清理数据库派生数据。"] if not was_deleting else []
+    covers.delete_cover(settings, document)
     source_deleted = False
     partial = False
     if delete_source:

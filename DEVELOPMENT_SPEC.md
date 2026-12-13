@@ -622,7 +622,7 @@ uploaded
 ### 7.1.1 上传与文件存放（M3）
 
 - 上传为 multipart 单文件；流式写入临时文件并同步累计 SHA-256，超过 `UPLOAD_MAX_BYTES` 立即中止并返回 `UPLOAD_TOO_LARGE`（413），不留临时文件。
-- 不信任扩展名：`sniff_format` 判定非 EPUB 时删除临时文件并返回 `UNSUPPORTED_FORMAT`。
+- 不信任扩展名：`sniff_format` 判定非 EPUB 时删除临时文件并返回 `UNSUPPORTED_FORMAT`。ZIP 容器但缺少规范 `mimetype` 条目（首个条目、未压缩、内容为 `application/epub+zip`）的文件同样按非 EPUB 拒绝，不创建 `documents` 行；`mimetype` 合规但内部结构损坏的文件才进入解析并在 Job 阶段以 `INVALID_EPUB` 失败（M4）。
 - 原文件按内容寻址保存为 `<originals>/<file_hash>.<ext>`，不使用原始文件名；`documents.source_path` 存相对路径，删除时先校验解析后路径仍在 `originals` 目录内。
 - 上传阶段即创建 `documents` 行（`status=uploaded`，`edition_id=NULL`）以占用 `file_hash` 唯一身份；`edition_id` 在解析成功的事务中回填，因此 `documents.edition_id` 允许为空。
 
@@ -773,6 +773,21 @@ v1.1 新增字段：
   `exact_index_status`／`semantic_index_status`，不得用一个“ready”掩盖另一路失败。
 
 报告中的数值必须来自实际解析，不使用占位数字冒充结果。
+
+### 7.4.1 封面提取（M4）
+
+封面是 Edition 的展示派生数据，不参与正文、证据与检索，任何失败都不能阻断导入：
+
+- 识别顺序：EPUB3 manifest `properties="cover-image"` → EPUB2 `<meta name="cover"
+  content="<item id>">`。都不命中时 `cover_href=null`，前端用书名占位卡；
+  **不得**把"第一张图片"猜测为封面。
+- 只接受位图（jpeg/png/gif/webp/bmp/tiff）；SVG 与其它格式不识别为封面，
+  不为封面引入额外解析面。
+- 导入完成后按 `cover_href` 从原始 EPUB 取字节，写到 `data/covers/<file_hash>.<ext>`；
+  文件扩展名以字节为准（文件头嗅探），不信任 OPF 声明。单张封面上限 4 MB。
+- 封面按内容寻址：重复导入不重复写；删除书时清理该 Document 的封面文件。
+- `GET /api/v1/documents/{id}/cover` 返回图片字节；无封面或派生数据丢失返回
+  `COVER_NOT_FOUND`（404），前端回退占位卡。封面丢失不影响 TOC／正文读取。
 
 ### 7.5 MOBI 转换契约
 
@@ -1060,6 +1075,7 @@ DOCUMENT_NOT_FOUND
 DOCUMENT_DELETING
 POSITION_STALE
 AUTHOR_NOT_IN_LIBRARY
+COVER_NOT_FOUND       派生封面不存在（无封面或文件已丢失，前端回退占位卡）
 PROVIDER_UNAVAILABLE
 TIMEOUT
 CANCELLED
@@ -1650,6 +1666,7 @@ class ConceptCard(BaseModel):
 | GET | `/api/v1/works` | 作品列表（可按 `author_key` 过滤） |
 | GET | `/api/v1/documents` | 文档、版本和索引进度 |
 | GET | `/api/v1/documents/{document_id}` | 元数据和质量报告 |
+| GET | `/api/v1/documents/{document_id}/cover` | 派生封面图片；无封面返回 `COVER_NOT_FOUND`（404），见 7.4.1 |
 | PATCH | `/api/v1/documents/{document_id}` | 补充作品／版本／作者元数据 |
 | DELETE | `/api/v1/documents/{document_id}` | 用户确认后删除；参数 `delete_source=false`，语义见 7.7 |
 | POST | `/api/v1/documents/{document_id}/reindex` | 重建派生索引（M6/M7 实现前为无操作） |
@@ -1678,6 +1695,11 @@ error_message, log_id, duplicate, quality, warnings}`；`error_detail` 只在本
 - 请求体使用严格字段校验（`extra="forbid"`）：其它字段（出版社、ISBN、页码方案等）
   返回 `INVALID_ARGUMENTS`（422）并说明未支持，不静默忽略；
 - 响应返回更新后的 Document 元数据摘要。
+
+`GET /documents` 与 `GET /documents/{id}` 的文档摘要新增 `cover_url: str | None`：
+有派生封面时为 `"/api/v1/documents/<id>/cover"`，否则为 `null`。后端接口返回普通 dict，
+OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/types.ts` 与
+`payloads.snapshot.json`（契约防漂移测试会拦截漏改，见 docs/M4_READER_STATUS.md）。
 
 `GET /works`：默认只返回至少有一个 `ready` Document 的 Work；`include_empty=true` 时才返回
 无 ready 文档的孤立元数据（见 7.7）。`cursor` 为不透明游标：服务端编码
@@ -1889,6 +1911,46 @@ error_message, log_id, duplicate, quality, warnings}`；`error_detail` 只在本
 - 综合分析区块必须与“作者原文”区块视觉分开，并标注“AI 综合”。
 - 证据不足时提供三个显式按钮：扩大检索、更换书籍或作者、转为一般性讨论（无原文依据）。
 - 一般性讨论区块始终带免责声明与不同样式，导出时保留标记。
+
+### 15.3.2 笔记侧栏与选区工具条（EX2）
+
+- 阅读页右栏为 Tabs：会话 / 笔记 / 记忆。会话面板在 M11 接入、记忆面板在 M15 接入之前只显示占位说明，不显示假数据。
+- 在单个 Block 内选中文本后显示浮动工具条：记笔记 / 摘录 / 提问。提问在 M11 接入前为不可用状态并说明原因。
+  工具条只在选区有效时出现，不包裹或改写 Block 内的 DOM 文本节点。
+- 「摘录」直接以选中文字创建 `note_type=excerpt` 笔记；「记笔记」先打开编辑器，保存时才写入
+  `origin=user` 的笔记，并携带选区偏移。服务端仍按 14.8 重新校验偏移。
+- 没有选区、只有当前段落时，允许对该段落创建整段批注（`selection_start` / `selection_end` 为空）。
+- 笔记列表支持「当前章节 / 全书」两个视图。AI 来源与用户来源用不同标签和样式；`source_stale`
+  笔记归入「来源已删除」分组，只读展示。
+- 点击笔记先读取其 Block，再经 Reader Controller 跳回原文并高亮；Block 已不存在时提示
+  「原文已不存在」，不跳转。
+- 编辑正文使用 `textarea` 加 Markdown 预览；Markdown 只渲染为 React 文本节点，不注入原始 HTML。
+- 删除默认归档（`DELETE` 不带 `purge`）；「彻底删除」需二次确认后才带 `purge=true`。
+- 笔记只发送到本地后端，不发送到任何云端服务。
+
+### 15.3.3 阅读页三栏独立滚动与书库封面网格（M4.1）
+
+三栏阅读器（目录｜正文｜会话/笔记/记忆）必须各自成为独立滚动容器：
+
+- 应用外壳锁定视口高度（`height: 100dvh`，老环境回退 `100vh`），整页不滚动；
+  `overflow: hidden` 由外壳承担，`min-height: 100%` 的写法会让三栏被内容撑出视口，
+  属于回归项（前端布局守卫测试会拦截）。
+- 正文、目录与侧栏各自 `overflow-y: auto`，并设 `overscroll-behavior: contain`
+  把滚动链止在容器内；滚动条占位用 `scrollbar-gutter: stable`，避免内容宽度跳动。
+- 书库页内容可能很长，在 `.app-main` 内独立滚动，不与其他页面共用"整页滚动"。
+- 移动端（≤980px / ≤640px）改为纵向堆叠，用 `grid-template-rows`
+  给三块固定行高（各含 `minmax(0, …)` 防止内容撑爆），不得让三块挤在 100vh 里。
+- 滚动停止后的位置保存逻辑不变（spec 7.8、15.4）；本条款只约束滚动容器归属。
+
+书库页以**封面网格**呈现：
+
+- 分区按作者，分区内每个 Edition／Document 一张卡片（同一作品的不同译本各自一张）；
+  卡片显示封面、书名、译者（若有）与段数，封面点击进入阅读器。
+- 封面来自 7.4.1 的派生数据；`cover_url=null` 时显示书名首字占位卡，
+  底色按书名稳定取色，不得使用随机色或灰色空块冒充封面。
+- 解析报告与删除是卡片操作，用对话框承载，不把列表行撑开；
+  触摸设备（无 hover）上操作按钮始终可见。
+- 导入中／失败文档用虚线占位卡，进度仍来自 Import Job（真实阶段，不伪造百分比）。
 
 ### 15.4 文本选择实现建议
 
