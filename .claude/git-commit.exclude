@@ -8,6 +8,13 @@
 # !tests/fixtures/plato_republic_jowett_excerpt.epub
 # !tests/fixtures/zhuangzi_inner_chapters_excerpt.epub
 #
+# 下面两本是公共领域节选，封面为 build_fixtures.py 用标准库生成的纯色占位图；
+# 已跟踪，且确定性测试要求脚本与二进制同版本（2026-12-13 经用户确认放行）。
+!tests/fixtures/plato_republic_jowett_excerpt.epub
+!tests/fixtures/zhuangzi_inner_chapters_excerpt.epub
+# 仅声明 npm registry，无凭据；按文件名会被 *.npmrc 规则误判。
+!frontend/.npmrc
+#
 # 其他示例（全部注释，需要时取消注释）：
 # 非公共领域的测试书 / 个人切片
 # tests/fixtures/my_private_scan.epub

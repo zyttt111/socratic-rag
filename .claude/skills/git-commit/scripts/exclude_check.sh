@@ -79,22 +79,32 @@ exclude_patterns() {
     done <"$f"
 }
 
-# 依次比对额外规则，按最后一个命中决定；命中排除返回 0 并打印原因。
-deny_reason() {
-    local p=$1 pat hit=0
+# 依次比对额外规则，按最后一个命中决定；返回 0 = 放行，1 = 排除，2 = 未命中。
+# 放行规则（`!pattern`）必须能在内置书籍/凭据规则之前生效，否则公共领域夹具无法放行。
+exclude_verdict() {
+    local p=$1 pat verdict=2
     while IFS= read -r pat; do
         case "$pat" in
             "!"*)
-                case "$p" in "${pat#!}") hit=0 ;; *) ;; esac
+                case "$p" in "${pat#!}") verdict=0 ;; *) ;; esac
                 ;;
             *)
-                case "$p" in "$pat") hit=1 ;; *) ;; esac
+                case "$p" in "$pat") verdict=1 ;; *) ;; esac
                 ;;
         esac
     done < <(exclude_patterns)
-    [ "$hit" -eq 1 ] || return 1
-    echo "命中 .claude/git-commit.exclude"
-    return 0
+    return "$verdict"
+}
+
+# 兼容旧接口：仅在命中排除规则时返回 0。
+deny_reason() {
+    local p=$1
+    exclude_verdict "$p"
+    case $? in
+        0) return 1 ;;
+        1) echo "命中 .claude/git-commit.exclude"; return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 SECRET_RE='(sk-(ant-)?[A-Za-z0-9_-]{10,})|(wrk-[A-Za-z0-9]{6,})|(gh[pousr]_[A-Za-z0-9]{10,})|(xox[abp]-[A-Za-z0-9-]{10,})|(AIza[A-Za-z0-9_-]{20,})|(BEGIN [A-Z ]*PRIVATE KEY)'
@@ -117,11 +127,24 @@ classify() {
         SAFE=$((SAFE+1))
         return
     fi
-    if reason=$(deny_reason "$p"); then
-        printf 'SENSITIVE\t%s\t%s\n' "$p" "$reason"
-        SENSITIVE=$((SENSITIVE+1))
-        return
-    fi
+    exclude_verdict "$p"
+    case $? in
+        0)
+            # 显式放行：逐文件列出的公共领域夹具或已知安全的配置文件
+            printf 'SAFE\t%s\tallowlist\n' "$p"
+            SAFE=$((SAFE+1))
+            if has_secret_literal "$p"; then
+                printf 'WARN\t%s\t疑似密钥字面量\n' "$p"
+                WARN=$((WARN+1))
+            fi
+            return
+            ;;
+        1)
+            printf 'SENSITIVE\t%s\t%s\n' "$p" "命中 .claude/git-commit.exclude"
+            SENSITIVE=$((SENSITIVE+1))
+            return
+            ;;
+    esac
     if reason=$(is_book_asset "$p"); then
         printf 'SENSITIVE\t%s\t%s\n' "$p" "$reason"
         SENSITIVE=$((SENSITIVE+1))
