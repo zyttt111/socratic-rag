@@ -95,6 +95,15 @@ def _record(api: TestClient) -> dict[str, list[str]]:
     payloads["note"] = note.json()
 
     other = _import_ready(api, CHINESE)
+    payloads["searchHit"] = api.post(
+        "/api/v1/search/exact", json={"query": "人籁", "limit": 1}
+    ).json()["items"][0]
+    payloads["exactSearchResult"] = api.post(
+        "/api/v1/search/exact", json={"query": "人籁", "limit": 1}
+    ).json()
+    payloads["reindexResult"] = api.post(
+        f"/api/v1/documents/{other['document_id']}/reindex"
+    ).json()
     deleted = api.delete(f"/api/v1/documents/{other['document_id']}")
     assert deleted.status_code == 200, deleted.text
     payloads["deleteDocumentResult"] = deleted.json()

@@ -80,6 +80,7 @@ class EpubBuilder:
         author: str = "Plato",
         language: str = "en",
         identifier: str = "test-book",
+        text: str = "The unexamined life is not worth living.",
         cover: str | None = None,          # None / "epub2" / "epub3"
         cover_bytes: bytes | None = None,
     ) -> Path:
@@ -101,7 +102,7 @@ class EpubBuilder:
         else:
             raise ValueError(f"unknown cover kind: {cover}")
 
-        body = _XHTML.format(title=title, text="The unexamined life is not worth living.")
+        body = _XHTML.format(title=title, text=text)
         opf = _OPF.format(
             identifier=identifier,
             title=title,

@@ -8,9 +8,9 @@ const AUTHOR_RESOLUTION_LABELS: Record<string, string> = {
 };
 
 const INDEX_STATUS_LABELS: Record<string, string> = {
-  pending: "尚未建立（检索索引在后续版本提供）",
+  pending: "尚未建立（可运行 reindex 重建）",
   ready: "已建立",
-  degraded: "部分建立，精确检索仍可用",
+  degraded: "构建失败，精确检索不可用；原文仍可阅读",
 };
 
 function Section({ title, lines }: { title: string; lines: string[] }) {

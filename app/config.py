@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     agent_max_steps: int = 8
     agent_max_tool_failures: int = 3
     agent_max_repair_attempts: int = 2
-    retrieval_limit: int = 8
+    retrieval_limit: int = Field(default=8, ge=1, le=10)
     retrieval_rrf_k: int = 60
     neighbor_max_chars: int = 12000
     tool_timeout_seconds: float = 30

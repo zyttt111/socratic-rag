@@ -74,6 +74,14 @@
     "work_id",
     "work_title"
   ],
+  "exactSearchResult": [
+    "items",
+    "notes",
+    "ok",
+    "partial_index",
+    "query",
+    "skipped_document_ids"
+  ],
   "health": [
     "data_dir_writable",
     "database",
@@ -135,6 +143,7 @@
   "quality": [
     "author_resolution",
     "block_count",
+    "exact_index_status",
     "index_status",
     "note_role_resolution",
     "section_count",
@@ -145,6 +154,7 @@
     "block_count",
     "duplicate_blocks",
     "empty_sections",
+    "exact_index_status",
     "image_count",
     "index_status",
     "note_role_resolution",
@@ -154,6 +164,30 @@
     "unhandled_html_tags",
     "unmatched_toc_items",
     "warnings"
+  ],
+  "reindexResult": [
+    "document_id",
+    "rebuilt_at",
+    "row_count",
+    "status",
+    "tokenizer"
+  ],
+  "searchHit": [
+    "author_key",
+    "block_id",
+    "block_type",
+    "combined_score",
+    "document_id",
+    "exact_rank",
+    "exact_text",
+    "match_end",
+    "match_start",
+    "matched_terms",
+    "section_path",
+    "section_path_source",
+    "semantic_rank",
+    "source_role",
+    "span_id"
   ],
   "sectionBlocks": [
     "document_id",

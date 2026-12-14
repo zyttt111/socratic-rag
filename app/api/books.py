@@ -27,6 +27,7 @@ from app.config import get_settings
 from app.domain.enums import DocumentStatus
 from app.domain.spans import slice_span, verify_span
 from app.repository import books as books_repo
+from app.repository import exact_index
 from app.services import covers
 from app.services import deletions as deletion_log
 from app.services import imports as import_service
@@ -163,6 +164,34 @@ def patch_document(
     return document_payload(session, document, detail=True)
 
 
+@router.post("/documents/{document_id}/reindex")
+def reindex_document(
+    document_id: str,
+    session: Session = Depends(get_session),  # noqa: B008
+):
+    """从 blocks 全量重建精确索引；幂等（spec 14.4.1）。"""
+    document = require_document(session, document_id)
+    if document.status != DocumentStatus.READY.value:
+        raise ServiceError("DOCUMENT_NOT_READY", "书籍尚未完成导入。", 409)
+    try:
+        meta = exact_index.rebuild_document_index(session, document)
+        session.commit()
+    except Exception as exc:  # noqa: BLE001 - 失败要可诊断，但不破坏正文
+        session.rollback()
+        exact_index.mark_degraded(session, document_id, error_code="INDEX_BUILD_FAILED")
+        session.commit()
+        raise ServiceError(
+            "INTERNAL_ERROR", "索引重建失败，请查看本地日志。", 500, {"document_id": document_id}
+        ) from exc
+    return {
+        "document_id": document.id,
+        "status": meta.status,
+        "row_count": meta.row_count,
+        "tokenizer": meta.tokenizer,
+        "rebuilt_at": meta.build_finished_at.isoformat() if meta.build_finished_at else None,
+    }
+
+
 @router.delete("/documents/{document_id}")
 def delete_document(
     document_id: str,
@@ -194,7 +223,7 @@ def delete_document(
         raise ServiceError("DOCUMENT_NOT_FOUND", "无法找到对应书籍。", 404)
     deletion_log.record_deletion(settings, document_id, log_id)
 
-    warnings = ["索引清理尚未实现（M6/M7），本次只清理数据库派生数据。"] if not was_deleting else []
+    warnings: list[str] = []
     covers.delete_cover(settings, document)
     source_deleted = False
     partial = False

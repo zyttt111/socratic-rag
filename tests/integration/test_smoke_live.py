@@ -61,7 +61,7 @@ def live_server(tmp_path):
 def test_live_health_reports_migrated_head(live_server):  # noqa: ANN001
     body = httpx.get(f"{live_server}/api/v1/health").json()
     assert body["status"] == "ok"
-    assert body["migrations"] == "0002"
+    assert body["migrations"] == "0003"
 
 
 def test_live_unknown_route_returns_error_envelope(live_server):  # noqa: ANN001

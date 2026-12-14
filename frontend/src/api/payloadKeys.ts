@@ -11,6 +11,7 @@ import type {
   DeleteDocumentResult,
   DocumentDetail,
   DocumentSummary,
+  ExactSearchResult,
   Health,
   ImportJob,
   JobStatusResult,
@@ -18,6 +19,8 @@ import type {
   QualityReport,
   QualitySummary,
   ReadingPosition,
+  ReindexResult,
+  SearchHit,
   SectionBlocks,
   TocNode,
   UploadResult,
@@ -95,6 +98,7 @@ const quality: Record<keyof QualitySummary, true> = {
   author_resolution: true,
   note_role_resolution: true,
   index_status: true,
+  exact_index_status: true,
   warning_count: true,
 };
 
@@ -111,6 +115,7 @@ const qualityReport: Record<keyof QualityReport, true> = {
   author_resolution: true,
   note_role_resolution: true,
   index_status: true,
+  exact_index_status: true,
   warnings: true,
 };
 
@@ -217,6 +222,41 @@ const note: Record<keyof Note, true> = {
   updated_at: true,
 };
 
+const searchHit: Record<keyof SearchHit, true> = {
+  block_id: true,
+  span_id: true,
+  document_id: true,
+  author_key: true,
+  section_path: true,
+  section_path_source: true,
+  block_type: true,
+  source_role: true,
+  match_start: true,
+  match_end: true,
+  exact_text: true,
+  exact_rank: true,
+  semantic_rank: true,
+  combined_score: true,
+  matched_terms: true,
+};
+
+const exactSearchResult: Record<keyof ExactSearchResult, true> = {
+  ok: true,
+  query: true,
+  items: true,
+  partial_index: true,
+  skipped_document_ids: true,
+  notes: true,
+};
+
+const reindexResult: Record<keyof ReindexResult, true> = {
+  document_id: true,
+  status: true,
+  row_count: true,
+  tokenizer: true,
+  rebuilt_at: true,
+};
+
 const lists = {
   health,
   capabilities,
@@ -235,6 +275,9 @@ const lists = {
   jobStatus,
   deleteDocumentResult,
   note,
+  searchHit,
+  exactSearchResult,
+  reindexResult,
 };
 
 export const payloadKeys: Record<string, string[]> = Object.fromEntries(

@@ -11,6 +11,47 @@ from pydantic import BaseModel, Field, model_validator
 from app.domain.enums import AnswerStatus, ClaimType, SourceRole
 
 
+class RetrievalHit(BaseModel):
+    """检索候选（spec 8.2、10.3，M6）。
+
+    `span_id` 固定为 None：M6 不持久化 Span；`exact_text` 由 Repository 按
+    `block.text[match_start:match_end]` 切片，不来自 FTS 影子文本。
+    """
+
+    block_id: str
+    span_id: str | None = None
+    document_id: str
+    author_key: str = ""
+    section_path: list[str] = Field(default_factory=list)
+    section_path_source: Literal["toc", "flat"] = "toc"
+    block_type: str
+    source_role: SourceRole
+    match_start: int = Field(ge=0)
+    match_end: int = Field(ge=0)
+    exact_text: str
+    exact_rank: int = Field(ge=1)
+    semantic_rank: int | None = None
+    combined_score: float
+    matched_terms: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "RetrievalHit":
+        if self.match_start >= self.match_end:
+            raise ValueError("match_start must be < match_end")
+        return self
+
+
+class ExactSearchResult(BaseModel):
+    """M6 精确检索响应（spec 14.4.1）。"""
+
+    ok: bool = True
+    query: str
+    items: list[RetrievalHit] = Field(default_factory=list)
+    partial_index: bool = False
+    skipped_document_ids: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
 class EvidenceSpan(BaseModel):
     id: str
     document_id: str
@@ -57,9 +98,17 @@ class BookScope(BaseModel):
 
     @model_validator(mode="after")
     def _check_section_scope(self) -> "BookScope":
-        if self.section_id is not None and not self.document_ids:
-            raise ValueError("section_id requires a single document scope")
+        if self.section_id is not None and len(self.document_ids) != 1:
+            raise ValueError("section_id requires exactly one document scope")
         return self
+
+
+class RetrievalQuery(BaseModel):
+    """检索输入（spec 8.2）：范围由 `BookScope` 定义，limit 硬上限在 API 层校验。"""
+
+    query: str
+    scope: BookScope = Field(default_factory=BookScope)
+    limit: int = Field(default=8, ge=1)
 
 
 class SourceLocator(BaseModel):

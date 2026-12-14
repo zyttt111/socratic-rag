@@ -8,6 +8,7 @@
   不使用 `sections.parent_id`。
 """
 
+import logging
 from collections import defaultdict
 from collections.abc import Sequence
 
@@ -23,6 +24,7 @@ from app.importers.base import (
     short_digest,
 )
 from app.importers.index_plan import section_path_for
+from app.repository import exact_index
 from app.repository.models import (
     Author,
     Block,
@@ -154,9 +156,15 @@ def _edition_for_import(session: Session, work: Work, parsed: ParsedBook) -> Edi
     return edition
 
 
-def _quality_payload(parsed: ParsedBook) -> dict:
+logger = logging.getLogger("app.repository.books")
+
+
+def _quality_payload(parsed: ParsedBook, *, index_status: str | None = None) -> dict:
     report = parsed.quality.model_dump()
-    report["index_status"] = "pending"  # FTS/向量属于 M6/M7
+    # M6：精确索引状态来自 `exact_index_meta`；`index_status` 暂为兼容别名（7.4、A.6 D12）。
+    status = index_status or "pending"
+    report["index_status"] = status
+    report["exact_index_status"] = status
     return report
 
 
@@ -171,7 +179,9 @@ def clear_document_children(session: Session, document_id: str) -> None:
     """删除派生子行（重试/重解析前调用）；DB 级联同时清理 Spans 与 BlockLinks。
 
     阅读位置不在此清理：旧 Block 失效时由读取 API 返回 POSITION_STALE。
+    M6 起同时清理该文档的 FTS 行，避免旧 Block 命中残留（7.4.2）。
     """
+    exact_index.delete_document_index(session, document_id)
     session.execute(delete(Block).where(Block.document_id == document_id))
     session.execute(delete(Section).where(Section.document_id == document_id))
     session.flush()
@@ -270,6 +280,18 @@ def persist_parsed_book(
                 link_type=parsed_link.link_type,
             )
         )
+
+    session.flush()
+
+    # M6：精确索引是派生数据，与正文同一事务构建；失败如实标 degraded（7.4.2）。
+    try:
+        exact_index.rebuild_document_index(session, document)
+    except Exception:  # noqa: BLE001 - 索引失败不阻断正文
+        logger.exception("exact index build failed", extra={"document_id": document.id})
+        exact_index.mark_degraded(session, document.id, error_code="INDEX_BUILD_FAILED")
+    document.quality_report = _quality_payload(
+        parsed, index_status=exact_index.index_status_for(session, document.id)
+    )
 
     session.flush()
     return document
@@ -610,6 +632,9 @@ def delete_document_rows(session: Session, document_id: str) -> dict | None:
     span_ids = collect_span_ids(session, document_id)
     stale_memories = mark_evidence_stale(session, span_ids)
     stale_notes = mark_notes_source_stale(session, document_id)
+
+    # M6：同一事务删除 FTS 行与 meta；派生清理不写 warnings（7.7、A.6）。
+    exact_index.delete_document_index(session, document_id)
 
     session.delete(document)
     session.commit()

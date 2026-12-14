@@ -370,3 +370,24 @@ class Note(TimestampMixin, Base):
     source_span_ids: Mapped[list | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class ExactIndexMeta(TimestampMixin, Base):
+    """精确检索索引状态，每文档一行（spec 7.4.2）。
+
+    FTS5 虚表 `search_exact_index` 不入 ORM（SQLAlchemy 无法映射虚表），
+    由 `app.retrieval.exact_index` 通过原生 SQL 维护；本表只记录真实构建状态。
+    """
+
+    __tablename__ = "exact_index_meta"
+
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokenizer: Mapped[str] = mapped_column(String(64), nullable=False, default="cjk-bigram+unicode61")
+    index_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1")
+    build_started_at: Mapped[datetime | None] = mapped_column()
+    build_finished_at: Mapped[datetime | None] = mapped_column()
+    error_code: Mapped[str | None] = mapped_column(String(64))

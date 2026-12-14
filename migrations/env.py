@@ -28,6 +28,19 @@ config.set_main_option("sqlalchemy.url", get_settings().database_url)
 
 target_metadata = Base.metadata
 
+# M6 精确检索 FTS5 虚表及其影子表统一前缀（spec 7.4.2）。
+FTS_TABLE_PREFIX = "search_exact_index"
+
+
+def include_object(object, name, type_, reflected, compare_to):  # noqa: ANN001, ANN201
+    """把 M6 的 FTS5 虚表排除在 autogenerate 漂移检测之外。
+
+    `search_exact_index` 是派生虚表，FTS5 还会为之自动生成 `_content`／`_idx`／`_data`
+    等影子表；它们均由迁移显式创建、由检索服务维护。SQLAlchemy 不映射它们，若参与比较
+    会在 `alembic check` 中反复报“应删除”。其余表一律正常比较。
+    """
+    return not (type_ == "table" and name.startswith(FTS_TABLE_PREFIX))
+
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
@@ -36,6 +49,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -48,7 +62,11 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_object,
+        )
         with context.begin_transaction():
             context.run_migrations()
 

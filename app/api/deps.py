@@ -67,12 +67,14 @@ def document_context(session: Session, document: Document) -> dict:
 
 def quality_summary(document: Document) -> dict:
     report = document.quality_report or {}
+    index_status = report.get("exact_index_status") or report.get("index_status", "pending")
     return {
         "block_count": report.get("block_count", 0),
         "section_count": report.get("section_count", 0),
         "author_resolution": report.get("author_resolution"),
         "note_role_resolution": report.get("note_role_resolution"),
-        "index_status": report.get("index_status", "pending"),
+        "index_status": index_status,
+        "exact_index_status": index_status,
         "warning_count": len(report.get("warnings") or []),
     }
 

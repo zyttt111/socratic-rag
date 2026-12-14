@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.1（2026-12-12）  
+> 文档状态：开发基线 v1.2（2026-12-14）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -10,6 +10,8 @@
 本文档同时承担四种职责：产品需求文档、技术架构文档、模块开发契约、四周实施计划。开发时应以本文档中的 **P0 范围、核心数据不变量、工具契约和验收标准** 为准，避免在实现过程中扩张为通用聊天平台。
 
 **v1.1 变更（2026-12-12）**：在 v1.0 基线之上补充四项产品需求——跨会话阅读位置、书内证据问答、按作者的多书对比、书籍删除契约；新增 `AuthorRef`、`BookScope`、作者归属校验、`compare` 教学策略与显式一般性讨论。决策记录见附录 A.5。P0 边界不变：四周、单用户、本地优先、原文坐标与证据门禁不可绕过。
+
+**v1.2 变更（2026-12-14，M6）**：修正中文精确检索方案——实测 FTS5 `unicode61` 会把连续 CJK 文本当成整段 token，仅用 jieba 预分词影子列无法保证 ≥2 字中文召回；改为 **CJK 2-gram 影子列 + 原文确定性切片**（附录 A.1、A.6）。同时明确 M6 精确检索只返回候选区间、`span_id=None`，不持久化 Span（8.2、10.3）；补充 `exact_index_meta` 表、`POST /api/v1/search/exact` 与 `POST /documents/{id}/reindex` 的真实语义（6.3、7.4.2、14.3、14.4.1）。
 
 ## 0. 如何结合 Claude 使用本文档
 
@@ -545,6 +547,9 @@ class StudyAnswer(BaseModel):
 | `review_items` | `id,memory_id,due_at,state_json` | 可选复习项 |
 | `document_tags` | `id,document_id,tag_type,label,source,created_at` | 立场等标签（P1）；`source` 为 `user`／`imported`／`ai_proposed`，AI 标签不自动生效 |
 | `notes` | `id,document_id,work_id,block_id,selection_start,selection_end,note_type,origin,body_md,source_run_id,source_span_ids,status,created_at,updated_at` | 用户工作区笔记（EX1）；不参与证据门禁；删除书时标记 `source_stale`，正文保留 |
+| `exact_index_meta` | `document_id,status,row_count,tokenizer,index_version,build_started_at,build_finished_at,error_code` | 每文档一行，记录精确检索索引的真实构建状态（M6，见 7.4.2）；`status` ∈ `ready`／`degraded`／`pending` |
+
+**精确检索索引（M6）**：FTS 虚表 `search_exact_index`（`block_id`、`document_id`、`section_id`、`author_key`、`source_role`、`block_type` 均 UNINDEXED，`shadow` 列由 CJK 2-gram 与英文/数字词组成）是派生索引，可从 `blocks` 与文档元数据完整重建。原文仍是唯一事实源；`exact_text` 由 Repository 按 `block.text` 切出（7.4.2、8.2）。
 
 **笔记归属（EX1）**：`notes` 与长期记忆分两层。笔记是直接可写的工作区，不做确认；只有用户显式「提升为记忆」才生成 `memories`。`origin=ai` 的笔记必须携带 `source_run_id` 与 `source_span_ids`（来源可追溯），且 `origin` 一旦写入不可改为 `user`。`notes` 不以级联外键挂在 `documents` 上，删书时由应用层标记 `status=source_stale`，不得随 Document 物理删除。
 
@@ -771,6 +776,8 @@ v1.1 新增字段：
   不得静默标成 `primary_text`。
 - `index_status` 是 `indexing` 阶段的单一状态；如未来同时跟踪 FTS 与向量，拆成
   `exact_index_status`／`semantic_index_status`，不得用一个“ready”掩盖另一路失败。
+  M6 以 `exact_index_status` 报告精确索引（7.4.2），`index_status` 暂保留为兼容别名，
+  值等于 `exact_index_status`；M7 落地后再拆分。
 
 报告中的数值必须来自实际解析，不使用占位数字冒充结果。
 
@@ -788,6 +795,48 @@ v1.1 新增字段：
 - 封面按内容寻址：重复导入不重复写；删除书时清理该 Document 的封面文件。
 - `GET /api/v1/documents/{id}/cover` 返回图片字节；无封面或派生数据丢失返回
   `COVER_NOT_FOUND`（404），前端回退占位卡。封面丢失不影响 TOC／正文读取。
+
+### 7.4.2 精确检索索引（M6）
+
+精确索引是 `blocks` 的派生数据，可重建；索引失败不破坏正文，也不让正文读取依赖索引。
+
+**存储**
+
+- FTS5 虚表 `search_exact_index`：`block_id`、`document_id`、`section_id`、`author_key`、
+  `source_role`、`block_type`、`reading_order` 为 `UNINDEXED` 元数据列，`shadow` 为参与匹配的索引列，
+  tokenizer 固定 `unicode61`。
+- `shadow` 由两类 token 拼接，写入与查询使用同一函数：连续 CJK 字符取 2-gram（单字片段保留
+  单字 token；标点、空白不产生 bigram）；其余按 NFKC 后的字母/数字切词并 `casefold`。
+- `exact_index_meta` 每文档一行：`status`（`pending`／`ready`／`degraded`）、`row_count`、
+  `tokenizer`（`cjk-bigram+unicode61`）、`index_version`、`build_started_at`／`build_finished_at`、
+  `error_code`。没有 meta 行或 `status != ready` 视为该文档索引未就绪。
+
+**为何不用 jieba 影子列**
+
+- 实测 SQLite 3.53.1 的 `unicode61` 会把连续中文当作整段 token（`女闻人籁而未闻地籁`
+  成为一个 token），因此 `MATCH '"人籁"'` 返回空；jieba 对文档与查询的分词粒度也可能不同
+  （文档切出 `北冥有`，查询切出 `北冥`）。
+- 对两本 Fixture 的 9 个中文 Block、98 个不同 2 字子串逐一实测（`cut_for_search` 文档/查询 +
+  前缀匹配，子串命中口径）：只用 jieba 分词列 **56/98 命中（漏 42）**，2-gram 影子列
+  **98/98 全部召回**。因此中文影子列必须是 2-gram。
+
+**查询与区间**
+
+- 查询串按同一函数生成 token；匹配表达式为各 token 的短语引号 + 前缀 `*`，token 间 `AND`。
+- FTS 只负责召回候选 Block 与排名（`bm25`，并列时按 `reading_order`、`block_id` 稳定排序）。
+- 命中区间由后端在 `block.text` 上做确定性扫描：CJK 用原文子串，拉丁文本用 `casefold`
+  匹配但偏移映射回原文；得到 `match_start`／`match_end`，再按坐标切片生成 `exact_text`。
+  扫描结果才进入响应，绝不使用 FTS 的影子文本生成引文。
+- 同一 Block 多条命中合并为一条 Hit（保留最左区间），`matched_terms` 记录实际出现的查询词。
+
+**生命周期**
+
+- 导入：`indexing` 阶段在同一事务内建索引并写 meta；失败则 `status=degraded`、
+  `error_code` 记录错误码，正文仍进入 `ready`。
+- 重解析／重试：先按 `document_id` 删除 FTS 行再重建，不残留旧 Block 命中。
+- 删除：删除文档时同一事务删除该文档 FTS 行与 meta 行（见 7.7）。
+- 重建：`POST /api/v1/documents/{id}/reindex` 与 `scripts/reindex.py` 从 `blocks` 全量重建，
+  幂等；启动后对存量 ready 文档补建一次由脚本或该端点触发，不在请求路径隐式全库重建。
 
 ### 7.5 MOBI 转换契约
 
@@ -808,7 +857,8 @@ v1.1 新增字段：
 - MOBI 未配置 Calibre 时返回可操作错误，不影响其他功能。
 - 每本书的 `author_key` 可复现；作者缺失时有明确警告，不静默失败（v1.1）。
 - `source_role` 在正文与注释两类 Block 上可区分（v1.1）。
-- 删除一本书后，派生数据与索引可清理，悬空证据不再被检索（v1.1，见 7.7）。
+- 删除一本书且 `delete_source=false`：同一事务删除该文档 FTS 行与 `exact_index_meta` 行，
+  派生数据清理不写 `warnings`。
 
 ### 7.7 删除契约（v1.1）
 
@@ -821,7 +871,8 @@ DELETE /api/v1/documents/{document_id}?delete_source=false
 执行顺序（任一步失败都要可诊断）：
 
 1. 同一事务内将 Document 标记为 `deleting` 并提交，立即从检索范围与读取 API 排除；
-2. 删除向量索引目录与该文档的 FTS 行（M3 阶段两者未实现，为空操作并如实记入响应明细）；
+2. 删除向量索引目录（M7 前为空操作）与该文档的 FTS 行及 `exact_index_meta` 行（M6 起生效）；
+   派生数据清理成功不写 `warnings`，失败记为 `partial=true` 并写 `warnings`；
 3. 在同一事务内删除 Document；`sections`／`blocks`／`spans`／`block_links`／
    `reading_positions` 通过外键级联清理；`import_jobs` 随 `documents` 行级联清理；
 4. 将记忆中引用已删 Span 的证据逐条标记为 `evidence_stale`，并把附着该文档的
@@ -906,15 +957,28 @@ class RetrievalHit(BaseModel):
     combined_score: float
 ```
 
-`span_id` 在检索阶段可以为 `None`：M6 精确命中可先生成候选区间，M7 语义命中默认整 Block；
-真正被回答引用的 Span 由 CitationRenderer 持久化。若实现选择"命中即建 Span"，则在此处回填 ID。
-无论采用哪种方式，`exact_text` 都只能由 Repository 按坐标生成，不来自检索结果或模型。
+`span_id` 在检索阶段可以为 `None`：M6 精确命中只返回候选区间（`match_start`／`match_end`），
+不持久化 Span；真正被回答引用的 Span 由 CitationRenderer 持久化。若实现选择"命中即建 Span"，
+则在此处回填 ID。无论采用哪种方式，`exact_text` 都只能由 Repository 按坐标生成，不来自检索结果或模型。
+M6 的实现固定为前者：精确检索是只读路径，不写 `spans`，也不写任何业务数据。
 
 `BookScope` 为空 `document_ids` 时检索整个书库；实现必须先由 Repository 解析范围
 （`document_ids` 为空 → 取全部 `ready` 文档），再把确定的 ID 列表送入 FTS／向量层，
 禁止检索层自行猜测范围。范围为空（书库无可用文档）返回 `NO_EVIDENCE`，不是错误。
 
 第一版使用 Reciprocal Rank Fusion 合并两路排序，避免直接比较 FTS 分数与向量距离。`rrf_k`、两路权重和召回数量写入配置，不散落为魔法数字。
+
+**部分索引与错误（M6，v1.2）**：
+
+- `BookScope` 解析后，范围内存在 `exact_index_meta` 缺失或 `status != ready` 的 ready 文档时，
+  精确检索只返回已就绪文档的命中，并在响应中标 `partial_index=true` 与
+  `skipped_document_ids`；**不因此整体报错**。范围内**没有任何**就绪索引且查询非空时返回
+  `INDEX_NOT_READY`。
+- 范围内没有任何 ready 文档（书库为空或所选作者无作品）返回 `NO_EVIDENCE`，不是错误。
+- 查询命中为空返回 `ok=true`、空 `items`；由上层 Agent 映射为 `NO_EVIDENCE`，检索层不越权拒答。
+- 单条查询的 token 数、原始查询长度、`limit` 均有上限（`limit <= 10`），超限返回 `INVALID_ARGUMENTS`。
+  单个汉字查询无法在 bigram 索引上稳定复现区间，M6 明确返回 `INVALID_ARGUMENTS`（提示至少 2 字），
+  不做“有时命中、有时不命中”的前缀猜测。
 
 ### 8.3 动态上下文窗口
 
@@ -1222,11 +1286,14 @@ run.cancelled
 }
 ```
 
-输出：匹配 Span、`document_id`、`author_key`、章节路径、Block 类型、匹配排名。匹配文本由后端截取。
+输出：`block_id`、`document_id`、`author_key`、`section_path`、`block_type`、`source_role`、
+`match_start`／`match_end`（命中在 `block.text` 中的字符区间）、`exact_text`（后端切片）、
+`exact_rank`（1 起）、`matched_terms`、`combined_score`。`span_id` 固定为 `None`（M6 不持久化 Span）。
 章节过滤通过 `scope.section_id` 表达，不重复放在工具参数外层。
 
 要求：支持用户概念别名；不能只做子串搜索后就宣称是定义。跨书范围时，命中结果必须保留
-`author_key`，供上层分组。
+`author_key`，供上层分组。命中区间必须能在 `block.text` 上复现（`exact_text == block.text[start:end]`），
+FTS 影子文本不得用于生成引文。
 
 ### 10.4 `search_semantic`
 
@@ -1669,7 +1736,7 @@ class ConceptCard(BaseModel):
 | GET | `/api/v1/documents/{document_id}/cover` | 派生封面图片；无封面返回 `COVER_NOT_FOUND`（404），见 7.4.1 |
 | PATCH | `/api/v1/documents/{document_id}` | 补充作品／版本／作者元数据 |
 | DELETE | `/api/v1/documents/{document_id}` | 用户确认后删除；参数 `delete_source=false`，语义见 7.7 |
-| POST | `/api/v1/documents/{document_id}/reindex` | 重建派生索引（M6/M7 实现前为无操作） |
+| POST | `/api/v1/documents/{document_id}/reindex` | 重建精确检索索引（M6 起真实生效，见 14.4.1） |
 
 上传响应（202 Accepted；重复文件见 7.1，返回 200）：
 
@@ -1750,6 +1817,61 @@ OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/t
 取 `ready` Block，`0 <= start < end <= len(block.text)`，`quote_hash = text_hash(block.text[start:end])`，
 写入一行 `spans` 后再走 `GET /spans/{id}` 校验 `exact_text == block.text[start:end]`。
 这仅是验收脚手架，不改变公开契约，也不提前定义 M6 的候选区间或 M13 的持久化规则。
+
+### 14.4.1 精确检索 API 与索引重建（M6，v1.2）
+
+精确检索没有独立前端页面时也可供工具与脚本直接调用；它只读，不写任何业务数据。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/search/exact` | 按 `BookScope` 的精确检索；返回候选 Block、区间与后端切片 |
+| POST | `/api/v1/documents/{document_id}/reindex` | 从 `blocks` 全量重建该文档精确索引；幂等 |
+
+`POST /api/v1/search/exact` 请求：
+
+```json
+{"scope": {"document_ids": ["doc_x"], "section_id": null, "author_keys": [], "source_roles": ["primary_text"]},
+ "query": "人籁", "limit": 10}
+```
+
+响应（成功；`items` 可为空）：
+
+```json
+{
+  "ok": true,
+  "query": "人籁",
+  "scope": {"document_ids": ["doc_x"]},
+  "items": [{
+    "block_id": "blk_x", "document_id": "doc_x", "author_key": "zhuangzi",
+    "section_path": ["内篇", "齐物论"], "section_path_source": "toc",
+    "block_type": "paragraph", "source_role": "primary_text",
+    "match_start": 12, "match_end": 14, "exact_text": "人籁",
+    "exact_rank": 1, "matched_terms": ["人籁"], "combined_score": 0.71,
+    "span_id": null
+  }],
+  "partial_index": false,
+  "skipped_document_ids": [],
+  "notes": []
+}
+```
+
+- `items[].exact_text` 必须等于 `block.text[match_start:match_end]`；由 Repository 切片，
+  不接受 FTS 影子文本或任何模型输入。
+- 范围为空（无 ready 文档）返回 `NO_EVIDENCE`（统一错误信封，HTTP 400）；
+  范围内无任何就绪索引返回 `INDEX_NOT_READY`（409）；部分文档未索引时 `partial_index=true` 并列
+  `skipped_document_ids`，已索引部分照常返回。
+- `limit` 默认取 `retrieval_limit`，硬上限 10；空 `query`、全空白、超长查询返回
+  `INVALID_ARGUMENTS`。
+- 别名不在 M6 展开：`search_exact` 只匹配原文；概念别名属于 M15 概念层，不由检索层猜测。
+
+`POST /api/v1/documents/{document_id}/reindex`：
+
+- 仅接受 `ready`（或带 `degraded` 索引的 `ready`）文档；`deleting` 返回 `DOCUMENT_DELETING`，
+  其它状态返回 `DOCUMENT_NOT_READY`；
+- 同一事务删除旧 FTS 行、重建并 upsert `exact_index_meta`；返回 `{document_id, status,
+  row_count, tokenizer, rebuilt_at}`；
+- 重建失败不影响正文可读，返回 `INTERNAL_ERROR` 且该文档索引保持/标记 `degraded`；
+- 重复调用是幂等的；`scripts/reindex.py` 用同一服务批量处理存量 ready 文档。
 
 ### 14.5 学习会话与 Run
 
@@ -2160,6 +2282,18 @@ LLM 生成：本地或云端（按当前配置）
 - 删除后记忆证据标记为 `evidence_stale`，记忆本体保留；
 - 重复删除幂等。
 
+#### 精确检索（M6，v1.2）
+
+- 中文 ≥2 字查询（`人籁`、`大舟`、`北冥`、`天籁`、`荣华`）召回所在 Block；
+- `exact_text == block.text[match_start:match_end]`，不来自 FTS 影子文本；
+- 大小写不敏感英文词（`Shadows`）召回，偏移映射回原文；
+- 单书、书库、`section_id`、`author_keys`、`source_roles` 过滤各有用例；
+- 书库为空返回 `NO_EVIDENCE`；范围内无就绪索引返回 `INDEX_NOT_READY`；部分未索引返回
+  `partial_index=true` 且不丢已索引结果；
+- `limit>10`、`limit<1`、空白查询返回 `INVALID_ARGUMENTS`；
+- 删除或重建后索引行与命中一致，不残留已删 Block 的命中；
+- 手动删除 FTS 行后正文、TOC 与 Span API 仍完整可用，重建后恢复检索。
+
 ### 17.2 集成测试
 
 至少保留以下真实路径：
@@ -2487,9 +2621,12 @@ Gate A 期间 `spans` 由验收代码按坐标物化（见 14.4），不提前�
 **任务**
 
 - 建立可重建 FTS 索引和索引状态。
-- 实现按 `BookScope` 的文档／章节／作者过滤、排名和 Span 生成。
+- 实现按 `BookScope` 的文档／章节／作者过滤、排名和候选区间生成（`exact_text` 由后端切片）。
 - 实现 Exact Search API 与 Agent 工具。
 - 处理无结果和索引未就绪。
+
+> v1.2 修订：影子列改为 CJK 2-gram + 英文词（7.4.2、附录 A.1）；“Span 生成”改为
+> “候选区间 + 后端切片”，M6 不持久化 Span（8.2、10.3）。
 
 **DoD**：命中结果可回到 Block；单书与书库范围都可检索；删除向量能力后精确搜索仍工作。
 
@@ -2951,8 +3088,15 @@ AI 摘要和用户复述必须分字段、分 UI、分导出。
 ### A.1 中文精确检索
 
 - 实测：stdlib SQLite 3.53.1 的 FTS5 `trigram` 分词器无法匹配 2 字中文查询（`先验`、`唯心` 返回空），英文子串与带引号短语正常。
-- 决策：FTS5 正文列使用 `unicode61`；另建 jieba 预分词影子列，索引与查询共用同一分词器。Span 仍从原始 Block 文本按坐标切片，影子列只参与排名。
-- 验收：`search_exact` 对任意 ≥2 字中文查询可召回所在 Block，且返回 Span 的 `exact_text` 必须等于原文切片。
+- 追加实测（2026-12-14，v1.2）：`unicode61` 会把连续中文当成整段 token（`女闻人籁而未闻地籁`
+  成为单个 token），所以任何“整词 / jieba 预分词”影子列都会在粒度不一致时漏召回。
+  对两本 Fixture 的 9 个中文 Block、98 个不同 2 字子串逐一比对：jieba 影子列 56/98（漏 42），
+  CJK 2-gram 影子列 98/98 命中。
+- 决策（v1.2）：FTS5 使用 `unicode61`；`shadow` 列由 **CJK 2-gram + 英文/数字词** 组成，
+  索引与查询共用同一函数；Span 仍从原始 Block 文本按坐标切片，影子列只参与召回与排名。
+  详见 7.4.2。
+- 验收：`search_exact` 对任意 ≥2 字中文查询可召回所在 Block，且返回的
+  `exact_text` 必须等于 `block.text[match_start:match_end]`。
 
 ### A.2 向量检索后端
 
@@ -3007,3 +3151,13 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 `toc_json` 持久化、`parser_version` 版本号、`section_path` 推导规则、哈希字段宽度。
 
 未纳入四周 P0 的部分：立场标签的自动推断、跨作品第二版本的段落对照、Anki 导出。
+
+### A.6 M6 精确检索决策（2026-12-14）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D9 | 中文影子列用 CJK 2-gram（非 jieba） | 实测 jieba 文档/查询粒度不一致导致 56/98 命中（漏 42）；2-gram 98/98 命中（A.1） |
+| D10 | 精确检索不持久化 Span，`span_id=None` | 只读路径不写库；Span 留给 CitationRenderer / 工具执行（8.2、10.3） |
+| D11 | 命中区间由原文确定性扫描，`exact_text` 由 Repository 切片 | 影子文本与 FTS 匹配词不能作为引文来源（CLAUDE.md 第 1 条） |
+| D12 | 索引状态存 `exact_index_meta`，`index_status` 暂为兼容别名 | 不破坏既有前端契约；M7 再拆 `exact_index_status`／`semantic_index_status` |
+| D13 | 部分文档未索引时返回已索引结果 + `partial_index=true` | 不让一本坏索引拖垮整库搜索；只有全无就绪索引才 `INDEX_NOT_READY` |

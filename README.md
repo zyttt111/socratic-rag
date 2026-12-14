@@ -24,8 +24,8 @@
 | Day 0 骨架：配置 / 错误信封 / 健康检查 / 首个迁移 / 前端选区模块 | 已完成 |
 | M0 工程基线：ruff 清零、结构化日志与密钥脱敏、两本 Fixture、一键检查与 CI | 已完成 |
 | M1 EPUB 结构解析：SHA-256、ZIP 安全、OPF/Spine/Nav/NCX、目录树与阅读顺序分离、Block 候选 | 已完成，64 后端测试 + 6 前端测试通过 |
-| Gate A 第 1 周：Import Job、TOC/Block API、阅读器（M2–M5） | 进行中 |
-| Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 未开始 |
+| Gate A 第 1 周：Import Job、TOC/Block API、阅读器（M2–M5） | 已完成，验收记录见 `docs/M5_GATE_A_STATUS.md`；`gate-a` 标签延后到 Gate B 完成时一并处理 |
+| Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 进行中：M6 精确检索已完成（记录见 `docs/M6_EXACT_SEARCH_DESIGN.md`）；M7+ 未开始 |
 | Gate C 第 3 周：LangGraph 学习闭环、三种教学模式、记忆确认、MOBI | 未开始 |
 | Gate D 第 4 周：黄金问题集、基线对比、安全回归、演示 | 未开始 |
 
@@ -72,7 +72,7 @@ Gate A 的两本测试 EPUB 位于 `tests/fixtures/`，来源与许可见该目�
 |---|---|---|
 | 后端 | FastAPI + Pydantic v2 | 类型化 API 与 LLM 结构化输出共用校验 |
 | 存储 | SQLite + SQLAlchemy 2.x + Alembic | 单用户、零运维；迁移显式可审计 |
-| 精确检索 | SQLite FTS5（`unicode61` + jieba 影子列） | 中文 2 字查询可用；Span 仍取自原文 |
+| 精确检索 | SQLite FTS5（CJK 2-gram 影子列 + `unicode61`） | 实测 jieba 粒度不一致会漏召回；2-gram 98/98 命中（spec A.1、A.6） |
 | 向量检索 | 可替换的 `VectorIndex` Protocol（默认 numpy 暴力检索） | 万级 Block 足够；sqlite-vec 作为可选后端 |
 | 书籍解析 | EbookLib + lxml；MOBI 走 Calibre `ebook-convert` | 不绕过 DRM，不自研 MOBI 解码 |
 | Agent | 自建 Python Harness + LangGraph 学习图 | Loop 可单测，图只负责编排与证据门禁 |

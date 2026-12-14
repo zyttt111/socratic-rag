@@ -50,6 +50,8 @@ export interface QualitySummary {
   author_resolution: string | null;
   note_role_resolution: string | null;
   index_status: string;
+  /** M6：精确索引的真实状态；index_status 是 M7 前的兼容别名（spec 7.4、A.6 D12）。 */
+  exact_index_status: string;
   warning_count: number;
 }
 
@@ -84,6 +86,8 @@ export interface QualityReport {
   author_resolution: string;
   note_role_resolution: string;
   index_status: string;
+  /** M6：精确索引的真实状态；index_status 是 M7 前的兼容别名（spec 7.4、A.6 D12）。 */
+  exact_index_status: string;
   warnings: string[];
 }
 
@@ -220,4 +224,40 @@ export interface NoteInput {
   body_md: string;
   selection_start?: number | null;
   selection_end?: number | null;
+}
+
+/** M6 精确检索（spec 14.4.1）：`exact_text` 由后端按原文切片，`span_id` 固定为 null。 */
+export interface SearchHit {
+  block_id: string;
+  span_id: string | null;
+  document_id: string;
+  author_key: string;
+  section_path: string[];
+  section_path_source: "toc" | "flat";
+  block_type: string;
+  source_role: string;
+  match_start: number;
+  match_end: number;
+  exact_text: string;
+  exact_rank: number;
+  semantic_rank: number | null;
+  combined_score: number;
+  matched_terms: string[];
+}
+
+export interface ExactSearchResult {
+  ok: boolean;
+  query: string;
+  items: SearchHit[];
+  partial_index: boolean;
+  skipped_document_ids: string[];
+  notes: string[];
+}
+
+export interface ReindexResult {
+  document_id: string;
+  status: string;
+  row_count: number;
+  tokenizer: string;
+  rebuilt_at: string | null;
 }

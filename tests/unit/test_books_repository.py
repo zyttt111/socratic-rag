@@ -1,6 +1,7 @@
 """M3 仓储层单元测试：确定性 ID、事务回滚与 section_path 推导。"""
 
 import pytest
+from sqlalchemy import text as sa_text
 
 from app.domain.enums import BlockType, SourceRole
 from app.domain.models import AuthorRef
@@ -14,7 +15,15 @@ from app.importers.base import (
 )
 from app.importers.quality import ImportQualityReport
 from app.repository import books
-from app.repository.models import Block, BlockLink, Document, Edition, Section, Work
+from app.repository.models import (
+    Block,
+    BlockLink,
+    Document,
+    Edition,
+    ExactIndexMeta,
+    Section,
+    Work,
+)
 
 
 def _parsed(document_id: str = "doc_unit", title: str = "测试书") -> ParsedBook:
@@ -73,6 +82,15 @@ def test_persist_is_transactional_and_skips_external_links(session):  # noqa: AN
     session.commit()
     assert session.query(Block).count() == 1
     assert session.query(Section).count() == 1
+
+    # M6：重导入后 FTS 行与 meta 不重复、不残留旧行
+    fts_rows = session.execute(
+        sa_text("SELECT COUNT(*) FROM search_exact_index WHERE document_id='doc_unit'")
+    ).scalar()
+    assert fts_rows == 1
+    meta = session.query(ExactIndexMeta).filter(ExactIndexMeta.document_id == "doc_unit").one()
+    assert meta.status == "ready" and meta.row_count == 1
+    assert session.query(Document).one().quality_report["exact_index_status"] == "ready"
 
 
 def test_persist_rolls_back_on_child_failure(session, monkeypatch):  # noqa: ANN001
