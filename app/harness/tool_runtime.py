@@ -1,0 +1,572 @@
+"""工具运行时（DEVELOPMENT_SPEC 9.3–9.4、10.1，v1.5）。
+
+职责边界：
+- 参数形状校验（Pydantic）→ 调用 M8 确定性服务 → 包装 `ToolResult`；
+- **不复制** M8 的坐标、哈希、证据校验；工具层只负责调度与错误映射；
+- 每次调用独立线程、独立数据库 Session，异步入口不在事件循环里跑阻塞 SQL；
+- 两阶段计时（`started → executed → finished`），每段独立超时（A.9 D30）；
+- 超时/取消后不把迟到结果回填模型，但已发生的幂等写库（Span）保留。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.config import Settings, get_settings
+from app.domain.enums import StudyMode
+from app.domain.harness import (
+    FindConceptMentionsArgs,
+    ReadNeighborsArgs,
+    ReadSpanArgs,
+    ResolveContextArgs,
+    SearchArgs,
+)
+from app.domain.models import (
+    ConceptMentionsResult,
+    ContextResolution,
+    NeighborResult,
+    SpanView,
+    ToolError,
+    ToolResult,
+)
+from app.harness.cancellation import CancellationToken, CancelledError
+from app.logging import reset_run_id, set_run_id
+from app.repository.db import get_session_factory
+from app.retrieval import context as context_service
+from app.services import evidence as evidence_service
+from app.services import search as search_service
+from app.services.errors import ServiceError
+
+logger = logging.getLogger("app.harness.tool")
+
+Permission = Literal["read_only", "proposal"]
+
+# spec 9.4 的 retryable 判定表（A.9 D31）。
+RETRYABLE_CODES: frozenset[str] = frozenset(
+    {
+        "DOCUMENT_NOT_READY",
+        "DOCUMENT_DELETING",
+        "INDEX_NOT_READY",
+        "PROVIDER_UNAVAILABLE",
+        "TIMEOUT",
+    }
+)
+KNOWN_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "INVALID_ARGUMENTS",
+        "CONTEXT_REQUIRED",
+        "DOCUMENT_NOT_FOUND",
+        "BLOCK_NOT_FOUND",
+        "SECTION_NOT_FOUND",
+        "DOCUMENT_NOT_READY",
+        "SPAN_NOT_FOUND",
+        "SPAN_INTEGRITY_ERROR",
+        "NO_EVIDENCE",
+        "INDEX_NOT_READY",
+        "DOCUMENT_DELETING",
+        "POSITION_STALE",
+        "AUTHOR_NOT_IN_LIBRARY",
+        "COVER_NOT_FOUND",
+        "PROVIDER_UNAVAILABLE",
+        "TIMEOUT",
+        "CANCELLED",
+        "PERMISSION_DENIED",
+        "INTERNAL_ERROR",
+    }
+)
+
+EventSink = Callable[[str, dict[str, Any]], Any]
+
+
+def is_retryable(code: str) -> bool:
+    return code in RETRYABLE_CODES
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """一次工具调用的 Run 上下文；`run_id` 仅在 Run 内物化 Span 时使用。"""
+
+    run_id: str | None = None
+    session_id: str | None = None
+    settings: Settings | None = None
+    cancel_token: CancellationToken | None = None
+
+    @property
+    def effective_settings(self) -> Settings:
+        return self.settings or get_settings()
+
+
+Handler = Callable[[Session, BaseModel, ToolContext], Any]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    args_model: type[BaseModel]
+    permission: Permission
+    handler: Handler
+
+    def json_schema(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.args_model.model_json_schema(),
+            },
+        }
+
+
+@dataclass
+class _LateCompletion:
+    name: str
+    stage: str
+
+
+def _validation_details(exc: ValidationError) -> dict[str, Any]:
+    """只暴露 loc/msg/type，不回显参数值，避免把用户正文整段塞进事件。"""
+    return {
+        "errors": [
+            {"loc": list(error.get("loc", ())), "msg": error.get("msg"), "type": error.get("type")}
+            for error in exc.errors()[:8]
+        ]
+    }
+
+
+def _service_error_as_tool_error(exc: ServiceError) -> ToolError:
+    code = exc.code if exc.code in KNOWN_ERROR_CODES else "INTERNAL_ERROR"
+    details = {k: v for k, v in (exc.details or {}).items() if k not in {"stack", "traceback"}}
+    return ToolError(code=code, message=exc.message, retryable=is_retryable(code), details=details)
+
+
+def _serialize(data: Any) -> dict[str, Any] | list[Any]:
+    if isinstance(data, BaseModel):
+        return data.model_dump(mode="json")
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list):
+        return data
+    raise ServiceError("INTERNAL_ERROR", "工具返回值必须是 Pydantic 模型、dict 或 list。")
+
+
+def _read_span(session: Session, args: ReadSpanArgs, context: ToolContext) -> SpanView:
+    settings = context.effective_settings
+    if args.span_id is None and args.start is not None and args.end is not None and (
+        args.end - args.start > settings.tool_span_max_chars
+    ):
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            f"单次 read_span 区间不得超过 {settings.tool_span_max_chars} 字符。",
+            422,
+            {"block_id": args.block_id, "start": args.start, "end": args.end},
+        )
+    view = evidence_service.read_span(
+        session,
+        span_id=args.span_id,
+        block_id=args.block_id,
+        start=args.start,
+        end=args.end,
+        source_role=args.source_role,
+        created_by_run_id=context.run_id,
+    )
+    if len(view.exact_text) > settings.tool_span_max_chars:
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            f"单条证据超过 {settings.tool_span_max_chars} 字符，请缩小选区。",
+            422,
+            {"span_id": view.span_id},
+        )
+    return view
+
+
+def _search_limit(args: SearchArgs, settings: Settings) -> int:
+    return args.limit if args.limit is not None else settings.retrieval_limit
+
+
+def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSpec]:
+    """M9 工具注册表：只包装 M8 已完成的六个确定性服务（A.9 D35）。"""
+    settings = settings or get_settings()
+
+    def resolve(session: Session, args: ResolveContextArgs, context: ToolContext) -> ContextResolution:
+        return context_service.resolve_reading_context(session, anchor=args.anchor)
+
+    def search_exact(session: Session, args: SearchArgs, context: ToolContext) -> Any:
+        return search_service.search_exact(
+            session,
+            scope=args.scope,
+            query=args.query,
+            limit=_search_limit(args, settings),
+            exclude_block_ids=args.exclude_block_ids,
+        )
+
+    def search_semantic(session: Session, args: SearchArgs, context: ToolContext) -> Any:
+        return search_service.search_semantic(
+            session,
+            scope=args.scope,
+            query=args.query,
+            limit=_search_limit(args, settings),
+            exclude_block_ids=args.exclude_block_ids,
+        )
+
+    def neighbors(session: Session, args: ReadNeighborsArgs, context: ToolContext) -> NeighborResult:
+        return context_service.read_neighbors(
+            session,
+            document_id=args.document_id,
+            block_id=args.block_id,
+            before=args.before,
+            after=args.after,
+            include_notes=args.include_notes,
+            max_chars=args.max_chars,
+        )
+
+    def mentions(
+        session: Session, args: FindConceptMentionsArgs, context: ToolContext
+    ) -> ConceptMentionsResult:
+        return context_service.find_concept_mentions(
+            session,
+            scope=args.scope,
+            concept=args.concept,
+            aliases=args.aliases or None,
+            mention_kind=args.mention_kind,
+            limit=args.limit,
+        )
+
+    return {
+        "resolve_reading_context": ToolSpec(
+            name="resolve_reading_context",
+            description="确认当前作品、版本、文档和阅读锚点，消除“这段文字在哪里”的歧义。",
+            args_model=ResolveContextArgs,
+            permission="read_only",
+            handler=resolve,
+        ),
+        "search_exact": ToolSpec(
+            name="search_exact",
+            description="按关键词精确检索原文，返回候选区间与后端切片的 exact_text。",
+            args_model=SearchArgs,
+            permission="read_only",
+            handler=search_exact,
+        ),
+        "search_semantic": ToolSpec(
+            name="search_semantic",
+            description="按语义相似度检索原文；索引未就绪时返回 INDEX_NOT_READY，可降级为精确检索。",
+            args_model=SearchArgs,
+            permission="read_only",
+            handler=search_semantic,
+        ),
+        "read_span": ToolSpec(
+            name="read_span",
+            description="读取既有证据，或用坐标物化并读取证据；exact_text 由后端现切。",
+            args_model=ReadSpanArgs,
+            permission="read_only",
+            handler=_read_span,
+        ),
+        "read_neighbors": ToolSpec(
+            name="read_neighbors",
+            description="按阅读顺序读取当前段落的前后文，逐 Block 返回并保留当前段。",
+            args_model=ReadNeighborsArgs,
+            permission="read_only",
+            handler=neighbors,
+        ),
+        "find_concept_mentions": ToolSpec(
+            name="find_concept_mentions",
+            description="按阅读顺序返回概念出现候选；定义与限定只是候选，不视为事实。",
+            args_model=FindConceptMentionsArgs,
+            permission="read_only",
+            handler=mentions,
+        ),
+    }
+
+
+@dataclass
+class ToolRuntime:
+    """工具注册表与执行器（spec 9.3）。
+
+    `session_factory` 可以是 `sessionmaker`、返回 Session 的工厂、或 `None`（用全局配置）。
+    每次调用都新建 Session；不共享请求 Session。
+    """
+
+    registry: dict[str, ToolSpec] = field(default_factory=build_default_registry)
+    session_factory: Any = None
+    settings: Settings | None = None
+    event_sink: EventSink | None = None
+    timeout_seconds: float | None = None
+    max_workers: int = 4
+    # 超时检查的轮询粒度；测试可调小以缩短等待（生产下无需关心精度）。
+    poll_interval_seconds: float = 0.02
+    _executor: ThreadPoolExecutor = field(init=False, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.max_workers, thread_name_prefix="tool-runtime"
+        )
+        if self.session_factory is None:
+            self.session_factory = get_session_factory()
+
+    # ------------------------------------------------------------------ API
+    @property
+    def effective_settings(self) -> Settings:
+        return self.settings or get_settings()
+
+    def schemas(self) -> list[dict[str, Any]]:
+        return [spec.json_schema() for spec in self.registry.values()]
+
+    def register(self, spec: ToolSpec) -> None:
+        self.registry[spec.name] = spec
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=False)
+
+    def __enter__(self) -> ToolRuntime:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -------------------------------------------------------------- execute
+    async def execute(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None,
+        *,
+        context: ToolContext | None = None,
+        allowed_tools: set[str] | None = None,
+        cancel_token: CancellationToken | None = None,
+    ) -> ToolResult:
+        """执行一次工具调用；所有异常都转为 `ToolResult(ok=false)`。"""
+        context = context or ToolContext(settings=self.effective_settings)
+        token = cancel_token or context.cancel_token
+        spec = self.registry.get(name)
+        result: ToolResult
+        started_at = time.monotonic()
+        elapsed_ms = 0
+
+        if spec is None:
+            result = self._error(
+                ToolError(code="INVALID_ARGUMENTS", message=f"未知工具：{name}", details={"tool": name})
+            )
+            self._emit_finished(name, result, 0)
+            return result
+        if allowed_tools is not None and name not in allowed_tools:
+            result = self._error(
+                ToolError(code="PERMISSION_DENIED", message="当前 Run 不允许调用该工具。", details={"tool": name})
+            )
+            self._emit_finished(name, result, 0)
+            return result
+        if token is not None and token.cancelled:
+            result = self._error(ToolError(code="CANCELLED", message="用户已取消。"))
+            self._emit_finished(name, result, 0)
+            return result
+
+        try:
+            args = spec.args_model.model_validate(arguments or {})
+        except ValidationError as exc:
+            result = self._error(
+                ToolError(code="INVALID_ARGUMENTS", message="工具参数不合法。", details=_validation_details(exc))
+            )
+            self._emit_finished(name, result, 0)
+            return result
+
+        self._emit("tool.started", {"name": name, "argument_keys": sorted(arguments or {})})
+        started_wait = self._submit_start(spec, args, context)
+        timeout = self.timeout_seconds or self.effective_settings.tool_timeout_seconds
+
+        # 阶段 1：等待线程真正开始执行；排队过久即 TIMEOUT。
+        if not await asyncio.to_thread(started_wait.started.wait, timeout):
+            started_wait.future.add_done_callback(self._late_callback(name, "started"))
+            result = self._error(ToolError(code="TIMEOUT", message="工具等待执行超时。", retryable=True, details={"stage": "started"}))
+            elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            self._emit_finished(name, result, elapsed_ms)
+            return result
+
+        # 阶段 2：等待执行完成；超时后不取消线程，只放弃回填。
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    data = await asyncio.wait_for(
+                        asyncio.shield(started_wait.future), self.poll_interval_seconds
+                    )
+                    break
+                except TimeoutError:
+                    if time.monotonic() >= deadline:
+                        started_wait.future.add_done_callback(self._late_callback(name, "executed"))
+                        result = self._error(
+                            ToolError(code="TIMEOUT", message="工具执行超时。", retryable=True, details={"stage": "executed"})
+                        )
+                        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+                        self._emit_finished(name, result, elapsed_ms)
+                        return result
+        except _WorkerError as exc:
+            result = self._error(self._map_exception(exc))
+            elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            self._emit_finished(name, result, elapsed_ms)
+            return result
+
+        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+        if token is not None and token.cancelled:
+            # 完成但已取消：不回填模型；幂等写库不回滚。
+            result = self._error(ToolError(code="CANCELLED", message="用户已取消。"))
+            self._emit_finished(name, result, elapsed_ms)
+            return result
+
+        if data is None:
+            data = {}
+        try:
+            payload = json.dumps(data, ensure_ascii=False)
+        except (TypeError, ValueError):
+            result = self._error(self._map_exception(ServiceError("INTERNAL_ERROR", "工具结果无法序列化。")))
+        else:
+            if len(payload) > self.effective_settings.tool_result_max_chars:
+                result = self._error(
+                    ToolError(
+                        code="INTERNAL_ERROR",
+                        message="工具返回体超过大小上限，已拒绝回填。",
+                        details={"max_chars": self.effective_settings.tool_result_max_chars},
+                    )
+                )
+            else:
+                result = ToolResult(ok=True, data=data)
+        self._emit_finished(name, result, elapsed_ms)
+        return result
+
+    # -------------------------------------------------------------- helpers
+    def _submit_start(
+        self, spec: ToolSpec, args: BaseModel, context: ToolContext
+    ) -> _Submitted:
+        started = threading.Event()
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(self._executor, self._run_in_thread, spec, args, context, started)
+        return _Submitted(started=started, future=future)
+
+    def _run_in_thread(
+        self, spec: ToolSpec, args: BaseModel, context: ToolContext, started: threading.Event
+    ) -> Any:
+        run_token = set_run_id(context.run_id) if context.run_id else None
+        started.set()
+        session: Session | None = None
+        try:
+            session = self._new_session()
+            raw = spec.handler(session, args, context)
+            session.commit()
+            return _serialize(raw)
+        except BaseException as exc:  # noqa: BLE001 - 线程边界必须转交
+            if session is not None:
+                session.rollback()
+            raise _WorkerError(exc) from exc
+        finally:
+            if session is not None:
+                session.close()
+            if run_token is not None:
+                reset_run_id(run_token)
+
+    def _new_session(self) -> Session:
+        if isinstance(self.session_factory, sessionmaker):
+            return self.session_factory()
+        return self.session_factory()
+
+    def _map_exception(self, exc: BaseException) -> ToolError:
+        if isinstance(exc, _WorkerError):
+            exc = exc.inner
+        if isinstance(exc, CancelledError):
+            return ToolError(code="CANCELLED", message="用户已取消。")
+        if isinstance(exc, ServiceError):
+            return _service_error_as_tool_error(exc)
+        if isinstance(exc, ValidationError):
+            return ToolError(code="INVALID_ARGUMENTS", message="工具参数不合法。", details=_validation_details(exc))
+        if isinstance(exc, TimeoutError):
+            return ToolError(code="TIMEOUT", message="工具执行超时。", retryable=True)
+        logger.exception("工具执行出现未处理异常", exc_info=exc)
+        return ToolError(code="INTERNAL_ERROR", message="工具执行出现内部错误。")
+
+    def _late_callback(self, name: str, stage: str) -> Callable[[Any], None]:
+        def callback(fut: Any) -> None:
+            try:
+                fut.result()
+            except Exception:  # noqa: BLE001 - 迟到结果永远不再回填
+                logger.info("迟到工具调用失败：%s (%s)", name, stage)
+            else:
+                logger.info("迟到工具调用完成（结果已丢弃）：%s (%s)", name, stage)
+
+        return callback
+
+    def _error(self, error: ToolError) -> ToolResult:
+        return ToolResult(ok=False, error=error)
+
+    def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.event_sink is None:
+            return
+        try:
+            self.event_sink(event_type, payload)
+        except Exception:  # noqa: BLE001 - 事件失败不影响工具执行
+            logger.exception("工具事件写入失败")
+
+    def _emit_finished(self, name: str, result: ToolResult, elapsed_ms: int) -> None:
+        payload: dict[str, Any] = {"name": name, "ok": result.ok, "elapsed_ms": elapsed_ms}
+        if result.error is not None:
+            payload["code"] = result.error.code
+            payload["retryable"] = result.error.retryable
+        self._emit("tool.finished", payload)
+
+
+@dataclass(frozen=True)
+class _Submitted:
+    started: threading.Event
+    future: Any
+
+
+class _WorkerError(Exception):
+    """跨线程转交原始异常；避免在 worker 中丢失异常类型。"""
+
+    def __init__(self, inner: BaseException):
+        super().__init__(str(inner))
+        self.inner = inner
+
+
+def mode_allows_tool(mode: StudyMode, spec: ToolSpec) -> bool:
+    """M9 权限预留：所有 P0 工具在三种阅读模式下均可用；记忆提案留给 M15。
+
+    该函数只用于未来白名单构造，不改变 M9 行为；保留为了保护 9.3 的“检查当前
+    Run 是否允许该工具”契约。
+    """
+    if spec.permission == "proposal":
+        return mode in {StudyMode.LOCATE, StudyMode.CLOSE_READ, StudyMode.SOCRATIC}
+    return True
+
+
+async def execute_tool(
+    runtime: ToolRuntime,
+    name: str,
+    arguments: dict[str, Any] | None,
+    **kwargs: Any,
+) -> ToolResult:
+    """便捷入口；保留为 M10 的调用点。"""
+    return await runtime.execute(name, arguments, **kwargs)
+
+
+def inspect_handler_arity(spec: ToolSpec) -> int:
+    """调试辅助：确认 handler 接受 (session, args, context) 三个参数。"""
+    return len(inspect.signature(spec.handler).parameters)
+
+
+__all__ = [
+    "ToolContext",
+    "ToolRuntime",
+    "ToolSpec",
+    "build_default_registry",
+    "execute_tool",
+    "is_retryable",
+]

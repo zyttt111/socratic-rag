@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.4（2026-12-14）  
+> 文档状态：开发基线 v1.5（2026-12-14）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -16,6 +16,8 @@
 **v1.3 变更（2026-12-14，M7）**：落定向量检索契约——`VectorIndex` Protocol、`block_embeddings`／`vector_index_meta` 表、`EMBEDDING_*` 配置语义、`search_semantic` 与 RRF Hybrid 的降级规则（8.2.1、10.4、18.1、附录 A.2、A.7）。语义索引与精确索引的状态分别报告（`semantic_index_status`），不得用一个状态掩盖另一路失败。
 
 **v1.4 变更（2026-12-14，M8）**：落定 Span 持久化归属与上下文工具契约——`spans` 的唯一写入口是 `app/services/evidence.py`，ID 由 `(block_id,start,end,source_role)` 确定性派生并去重（8.2.2、6.3）；`read_span` 工具支持 `span_id` 或 `block_id+start+end` 两种输入，坐标由后端校验并现算哈希（10.5）；`read_neighbors` 不自动物化 Span（8.3、10.6）；EvidencePacket 由 Repository/服务组装并按作者分组（8.4）；新增 `GET /blocks/{id}/neighbors`、`POST /spans`、`POST /context/resolve`、`POST /evidence/packet`（14.4、14.4.2）；Gate A 的 Span 物化脚手架改由正式服务承担（14.4）。`GET /spans/{id}` 响应字段统一为 `span_id`（原 `id`），并新增 `section_id`／`integrity_ok`。决策记录见附录 A.8。
+
+**v1.5 变更（2026-12-14，M9）**：落定模型网关与工具运行时契约——`ModelGateway` Protocol 与 `MODEL_PROVIDER`／`MODEL_BASE_URL` 语义（9.2、18.1）；工具调用的两阶段计时与线程执行模型、返回体上限（10.1）；`ServiceError` → `ToolError` 的 `retryable` 判定表（9.4）；会话/ Run 状态机、事件记录与 `run_id + sequence` 原子分配（8.7、16.1、16.2）；`study_sessions` 新增 `scope_json`（0006 迁移）。M9 只建基础设施，不实现 Agent Loop 与 HTTP API。决策记录见附录 A.9。
 
 ## 0. 如何结合 Claude 使用本文档
 
@@ -1189,6 +1191,45 @@ v1.1 跨作者补充规则：
 - 用户可以基于一般性讨论继续追问，但追问不能把“无依据”内容升级为 `textual_fact`。
 - 服务端事件与最终 Payload 必须保留 `discussion_mode=true` 标记，导出与 UI 不能隐藏。
 
+### 8.7 学习会话、Run 与事件（M9，v1.5）
+
+会话与 Run 只是**执行容器**，不承载检索或证据逻辑；业务校验仍在 M8 服务。
+
+`study_sessions`：
+
+| 字段 | 语义 |
+|---|---|
+| `id` | `session_` + `short_digest(created_marker)`；创建后不变 |
+| `user_anchor` | `ReadingAnchor` JSON 或 `null`（会话模式） |
+| `scope_json` | `BookScope` JSON（0006 迁移新增）；会话模式为 `document_ids=[]` |
+| `mode` | `StudyMode` 枚举值 |
+
+`study_runs` 状态机（只允许下列转移）：
+
+```text
+pending → running → completed
+pending → running → failed
+pending → running → cancelled
+pending → cancelled        （尚未进入执行即取消）
+pending → running → awaiting_confirmation → completed | cancelled
+```
+
+- `awaiting_confirmation` 仅用于记忆提案等待用户确认（M15 起使用）；M9 只允许创建该状态但
+  不推进，便于测试状态机而不提前实现业务。
+- 终态（`completed`／`failed`／`cancelled`）不可再转移；重复到达终态是错误，不静默覆盖。
+- `failed` 必须记录 `error_code`（来自 9.4 错误码表）；`completed` 可带 `final_payload`。
+- `started_at` 在进入 `running` 时写入，`ended_at` 在任意终态写入。
+- Run 的 `model_name`／`prompt_version` 在创建时写入，用于 Trace 还原（16.1）。
+
+`agent_events`：
+
+- 事件类型固定为 9.7 列表；新增类型必须先进本 spec。
+- `(run_id, sequence)` 唯一；`sequence` 从 0 连续递增，由 Repository 在同一事务内分配。
+- 事件写入是**只追加**：不允许更新或删除已写事件（`agent_events` 无 `updated_at`）。
+- JSONL 是 SQLite 的调试副本：以 SQLite 行作为事实源，JSONL 追加失败只记日志，不影响 Run。
+- 所有进入事件 `payload` 的字符串都要经过 `app/logging.py` 的 `redact()`；
+  `payload` 不得包含密钥、完整书籍正文以外的超大字段（工具结果已受 10.1 上限约束）。
+
 ---
 
 ## 9. Python Agent Harness
@@ -1222,6 +1263,25 @@ class ModelGateway(Protocol):
 
 Provider 具体字段只能留在 Adapter 内。业务层不得直接依赖某个厂商的私有响应字段。
 
+**Adapter 语义（v1.5，M9）**：
+
+| 配置 `MODEL_PROVIDER` | Adapter | 协议 |
+|---|---|---|
+| `openai` | OpenAI 兼容 Chat Completions | `{MODEL_BASE_URL}/chat/completions`；`MODEL_BASE_URL` 缺省 `https://api.openai.com/v1`，可指向自托管兼容端点 |
+| `anthropic` | Anthropic Messages API | `{MODEL_BASE_URL 缺省官方地址}`；Adapter 内部把 `content` block 与 `tool_use` 转成项目自有 `ModelResponse` |
+
+- Adapter 负责把厂商响应**完全**映射为 `ModelResponse`；`assistant_message` 使用统一的
+  `{"role": "assistant", "content": str}` 形状，`tool_calls` 使用
+  `{"id": str, "name": str, "arguments": dict}` 形状（arguments 已解析为对象，不保留厂商 JSON 字符串）。
+- `usage` 允许为空 dict；有数据时至少包含 `input_tokens`／`output_tokens`（可缺省），
+  不得伪造 Token 数字（17.7）。
+- `response_schema` 在 M9 **只透传**，不在网关内强制结构化输出；强制校验留给 M13。
+- `MODEL_PROVIDER` 未配置、未知或缺少 `MODEL_API_KEY` 时，工厂返回 `None`；调用方按
+  `PROVIDER_UNAVAILABLE` 处理。`/api/v1/capabilities` 如实报告 `llm=false`。
+- 超时（`MODEL_TIMEOUT_SECONDS`）在 Adapter 内落实；对 5xx／网络错误重试一次，2 次后
+  转 `PROVIDER_UNAVAILABLE`（或 `TIMEOUT`）；不得把厂商原始异常类型泄漏到业务层。
+- 网关产生的事件由调用方（M10 Loop）发出；M9 不为 `complete()` 自动写库。
+
 ### 9.3 Tool Runtime 职责
 
 - 根据工具注册表找到实现；
@@ -1248,6 +1308,29 @@ class ToolResult(BaseModel):
     data: dict | list | None = None
     error: ToolError | None = None
 ```
+
+`retryable` 由服务端确定，不由模型判断（v1.5，M9）。`ServiceError` → `ToolError` 的映射：
+
+| 来源错误码 | `retryable` | 说明 |
+|---|---|---|
+| `INVALID_ARGUMENTS` | false | 模型重传同样参数不会成功 |
+| `CONTEXT_REQUIRED` | false | 需要用户补充上下文（M10 转 `needs_user_input`） |
+| `DOCUMENT_NOT_FOUND` / `BLOCK_NOT_FOUND` / `SECTION_NOT_FOUND` / `SPAN_NOT_FOUND` | false | 证据不存在 |
+| `DOCUMENT_NOT_READY` / `DOCUMENT_DELETING` | true | 导入/删除可能短时间内完成 |
+| `SPAN_INTEGRITY_ERROR` | false | 禁止通过重试绕过完整性校验（CLAUDE.md 第 1 条） |
+| `NO_EVIDENCE` | false | 搜索方式已试尽；M10 不得无限换词 |
+| `INDEX_NOT_READY` | true | 索引可能稍后就绪／可降级到精确检索 |
+| `POSITION_STALE` / `AUTHOR_NOT_IN_LIBRARY` / `COVER_NOT_FOUND` | false | 需要用户重新定位或更换范围 |
+| `PROVIDER_UNAVAILABLE` | true | 网络／端点暂不可用 |
+| `TIMEOUT` | true | 可重试一次，但计入工具失败熔断 |
+| `CANCELLED` | false | 用户已取消，M10 立即停止 |
+| `PERMISSION_DENIED` | false | 工具不在当前 Run 白名单 |
+| `INTERNAL_ERROR` | false | 不作为可重试错误，避免掩盖缺陷 |
+| 其它未知 code | false | 保守处理；记录日志 |
+
+- 错误 `details` 只放结构化字段（如 `{"block_id": ...}`），**不含堆栈、SQL、文件路径或密钥**。
+- 工具异常不得抛回给模型循环；Tool Runtime 一律返回 `ToolResult(ok=false, error=...)`。
+- 服务层 `ServiceError.status_code` 只用于 HTTP；工具结果不携带 HTTP 状态码。
 
 常见错误码：
 
@@ -1375,6 +1458,36 @@ run.cancelled
 - 默认 `limit <= 10`，`max_chars` 有上限，防止上下文爆炸。
 - 除 `propose_memory_write` 外，P0 Agent 工具均无业务副作用。
 - 工具不向模型暴露文件系统路径、数据库连接和 Provider 密钥。
+
+**执行模型（v1.5，M9）**：
+
+- M8 服务函数是同步 SQLAlchemy 调用；Tool Runtime 在**独立线程**中执行每个调用，并
+  **每次调用使用独立的数据库 Session**（`session_scope()`），禁止复用 HTTP 请求的 Session。
+  异步入口只负责调度与计时，不在事件循环里直接跑阻塞 SQL。
+- 线程执行必须携带当前 `run_id` 的日志上下文（`contextvars.copy_context()`），见 16.1。
+- 耗时与超时分两段保证：`started → executed → finished`，每段独立施加 `TOOL_TIMEOUT_SECONDS`；
+  任意一段超时返回 `TIMEOUT`，**超时后迟到完成的结果照常执行**——若 `read_span` 等工具已
+  物化 Span，该行保留（幂等，不会重复写入），但不回填模型、不再发事件。
+- 一次调用只执行一个 `tool_call`；并行／串行策略由 M10 决定，M9 不并行化。
+- Run 上下文中的 `read_span` 物化 Span 时写入 `created_by_run_id`；无 Run 上下文（REST、
+  脚本）保持 `null`。工具层不直接写 `spans` 表，仍交给 `materialize_span`（8.2.2）。
+- 工具调用上下文 `ToolContext` 携带 `run_id`、`session_id`、`settings` 与取消令牌；
+  它只用于计时、日志与写入归属，不作为工具参数暴露给模型。
+- 取消检查在调用前与线程返回后各做一次；已取消的调用即使完成也返回 `CANCELLED`，
+  但已发生的幂等写库不回滚（不承诺撤销副作用，M9 工具本身也不应产生非幂等副作用）。
+
+**返回体上限（v1.5，M9）**：
+
+| 配置／常量 | 默认 | 作用 |
+|---|---|---|
+| `TOOL_RESULT_MAX_CHARS` | 30000 | 序列化后的 `data` 字符数上限 |
+| `TOOL_SPAN_MAX_CHARS` | 2000 | `read_span` 单次返回 `exact_text` 的字符上限 |
+
+- 超出 `TOOL_RESULT_MAX_CHARS` 的工具结果不截断怪文本，而是返回 `INTERNAL_ERROR` 并记录
+  `details.max_chars`；这通常说明工具实现没有遵守自己的 `limit`／`max_chars`。
+- `read_span` 坐标区间超过 `TOOL_SPAN_MAX_CHARS` 字符时在**校验前**返回 `INVALID_ARGUMENTS`，
+  不做静默截断（截断会把非完整区间伪装成直接引文）。
+- 已知的检索 `limit`、邻段 `max_chars` 上限保持不变；它们保证正常路径远低于总上限。
 
 ### 10.2 `resolve_reading_context`
 
@@ -2394,6 +2507,11 @@ idle
 - 最终状态和用户取消情况；
 - 记忆提案 ID。
 
+**M9 落地口径（v1.5）**：工具调用记录以 `agent_events` 为准写 SQLite，再镜像到
+`{data}/logs/agent_events.jsonl`（每行包含 `run_id,sequence,event_type,created_at,payload`，
+payload 已脱敏）。JSONL 行内不得出现 `VERBOSE` 参数值、API Key 或文件系统绝对路径；
+参数摘要默认只记顶层键与 `document_ids`／`block_id`／`query` 的长度或哈希。
+
 ### 16.2 日志分级
 
 ```text
@@ -2660,6 +2778,7 @@ CALIBRE_CONVERTER_PATH=
 MODEL_PROVIDER=
 MODEL_NAME=
 MODEL_API_KEY=
+MODEL_BASE_URL=
 EMBEDDING_PROVIDER=
 EMBEDDING_MODEL=
 EMBEDDING_API_KEY=
@@ -2677,11 +2796,26 @@ NEIGHBOR_MAX_CHARS=12000
 UPLOAD_MAX_BYTES=
 EPUB_MAX_EXTRACTED_BYTES=
 EPUB_MAX_ENTRIES=4096
-TOOL_TIMEOUT_SECONDS=
-MODEL_TIMEOUT_SECONDS=
+TOOL_TIMEOUT_SECONDS=30
+TOOL_RESULT_MAX_CHARS=30000
+TOOL_SPAN_MAX_CHARS=2000
+MODEL_TIMEOUT_SECONDS=120
 ```
 
 密钥只从本地环境或本地私密配置读取，不提交仓库，不出现在 Trace 和导出中。
+
+**`MODEL_*` 语义（v1.5，M9）**
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `MODEL_PROVIDER` | 空 | `openai`（默认，OpenAI 兼容协议）或 `anthropic`；空 = 未配置，LLM 能力降级 |
+| `MODEL_NAME` | 空 | 模型名，写入 `study_runs.model_name` |
+| `MODEL_API_KEY` | 空 | 密钥不回显、不进日志与事件 |
+| `MODEL_BASE_URL` | 空 | `openai` 协议下缺省 `https://api.openai.com/v1`，可指向自托管兼容端点；`anthropic` 下缺省官方地址 |
+| `MODEL_TIMEOUT_SECONDS` | 120 | 单次 `complete()` 超时；超时转 `TIMEOUT` |
+
+`TOOL_TIMEOUT_SECONDS` 是工具两阶段计时的每段上限（10.1）；`TOOL_RESULT_MAX_CHARS` 与
+`TOOL_SPAN_MAX_CHARS` 见 10.1 返回体上限。三者都是本地上限，不通过 API 暴露给模型。
 
 **`EMBEDDING_*` 语义（v1.3）**
 
@@ -3440,3 +3574,17 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D24 | `read_neighbors` 逐 Block 返回并强制保留当前 Block，按距离由近及远分配预算 | 避免丢失边界的大字符串；截断不牺牲当前段（8.3） |
 | D25 | EvidencePacket 只接受既有 Span，按 `author_key` 分组，未知 Span 直接报错 | 证据门禁要求通过校验的集合；不静默跳过缺失证据（8.4） |
 | D26 | `find_concept_mentions` 只做候选，不写 `concept_mentions`、不建 Concept | P0 不做自动定义推断；概念表留给 M14 |
+
+### A.9 M9 模型网关与工具运行时决策（2026-12-14）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D27 | `ModelGateway` 只暴露项目自有 `ModelRequest`／`ModelResponse`；Adapter 内部完成厂商映射 | 业务层不依赖 `content` block、`tool_use` 等厂商字段（9.2、DEV_PLAN §10.3） |
+| D28 | `MODEL_PROVIDER` 取 `openai`／`anthropic`；OpenAI 兼容协议优先 | 一份 `MODEL_BASE_URL` 即可接云端或自托管；Anthropic 单独 Adapter 不污染主路径 |
+| D29 | 工具在独立线程执行，每次调用独立 Session；异步入口只调度 | M8 服务是同步 SQLAlchemy；禁止在事件循环里跑阻塞 SQL、禁止复用请求 Session |
+| D30 | 工具计时分 `started→executed→finished` 两段，每段独立超时 | 排队线程与真实执行分别计超时；迟到结果不回填、不重复写 Span（幂等） |
+| D31 | `retryable` 由服务端映射表决定（9.4） | 模型不应自行判断什么错误可重试；完整性、参数错误一律不可重试 |
+| D32 | 超限结果返回 `INTERNAL_ERROR`，`read_span` 超长区间返回 `INVALID_ARGUMENTS` | 不静默截断，避免把非完整区间伪装成直接引文（10.1） |
+| D33 | `run_id + sequence` 在 Repository 同一事务内分配；SQLite 为事实源，JSONL 为镜像 | 事件顺序可还原、可去重；JSONL 失败不影响 Run（8.7、16.1） |
+| D34 | `study_sessions` 增加 `scope_json`（0006） | 与 6.3 表定义一致，避免把 `BookScope` 塞进 `user_anchor` 造成语义混杂 |
+| D35 | M9 只建 Harness 与持久化，不发 HTTP、不跑 Loop | 与 Day 11–12 切片一致；HTTP/SSE 留给 M11、循环留给 M10 |

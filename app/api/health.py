@@ -45,8 +45,9 @@ def _calibre_available() -> bool:
 
 
 def _model_configured() -> bool:
-    settings = get_settings()
-    return bool(settings.model_provider and settings.model_name and settings.model_api_key)
+    from app.harness.model_gateway import model_gateway_configured
+
+    return model_gateway_configured(get_settings())
 
 
 def _embedding_configured() -> bool:

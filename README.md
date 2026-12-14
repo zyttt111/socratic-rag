@@ -4,7 +4,7 @@
 >
 > Canonical Book Store + 证据约束 Agent Loop + 经验证的学习记忆。开发基线见 [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md)。
 
-![status](https://img.shields.io/badge/status-Gate%20A%20in%20progress-orange)
+![status](https://img.shields.io/badge/status-Gate%20B%20in%20progress-orange)
 
 ## 这个项目解决什么
 
@@ -25,7 +25,7 @@
 | M0 工程基线：ruff 清零、结构化日志与密钥脱敏、两本 Fixture、一键检查与 CI | 已完成 |
 | M1 EPUB 结构解析：SHA-256、ZIP 安全、OPF/Spine/Nav/NCX、目录树与阅读顺序分离、Block 候选 | 已完成，64 后端测试 + 6 前端测试通过 |
 | Gate A 第 1 周：Import Job、TOC/Block API、阅读器（M2–M5） | 已完成，验收记录见 `docs/M5_GATE_A_STATUS.md`；`gate-a` 标签延后到 Gate B 完成时一并处理 |
-| Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 进行中：M6 精确检索、M7 向量/Hybrid、M8 上下文/EvidencePacket 已完成（记录见 `docs/M6_EXACT_SEARCH_DESIGN.md`、`docs/M7_VECTOR_HYBRID_DESIGN.md`、`docs/M8_CONTEXT_EVIDENCE_DESIGN.md`）；M9+ 未开始 |
+| Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 进行中：M6 精确检索、M7 向量/Hybrid、M8 上下文/EvidencePacket、M9 模型网关/工具运行时/事件已完成（记录见 `docs/M6_EXACT_SEARCH_DESIGN.md`、`docs/M7_VECTOR_HYBRID_DESIGN.md`、`docs/M8_CONTEXT_EVIDENCE_DESIGN.md`、`docs/M9_MODEL_TOOL_RUNTIME_DESIGN.md`）；M10 Agent Loop 未开始 |
 | Gate C 第 3 周：LangGraph 学习闭环、三种教学模式、记忆确认、MOBI | 未开始 |
 | Gate D 第 4 周：黄金问题集、基线对比、安全回归、演示 | 未开始 |
 

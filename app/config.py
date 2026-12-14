@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     retrieval_rrf_k: int = 60
     neighbor_max_chars: int = 12000
     tool_timeout_seconds: float = 30
+    tool_result_max_chars: int = Field(default=30000, ge=1)
+    tool_span_max_chars: int = Field(default=2000, ge=1)
     model_timeout_seconds: float = 120
 
     @property

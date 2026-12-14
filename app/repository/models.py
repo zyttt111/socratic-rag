@@ -243,6 +243,7 @@ class StudySession(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_anchor: Mapped[dict | None] = mapped_column(JSON)
+    scope_json: Mapped[dict | None] = mapped_column(JSON)
     mode: Mapped[str] = mapped_column(String(32), nullable=False, default="close_read")
 
     runs: Mapped[list["StudyRun"]] = relationship(back_populates="session")
