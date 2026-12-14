@@ -25,12 +25,13 @@ from app.api.deps import (
 )
 from app.config import get_settings
 from app.domain.enums import DocumentStatus
-from app.domain.spans import slice_span, verify_span
+from app.domain.spans import slice_span
 from app.repository import books as books_repo
 from app.repository import exact_index, vector_index
 from app.retrieval import embeddings
 from app.services import covers
 from app.services import deletions as deletion_log
+from app.services import evidence as evidence_service
 from app.services import imports as import_service
 from app.services.errors import ServiceError
 
@@ -326,40 +327,7 @@ def read_block(block_id: str, session: Session = Depends(get_session)):  # noqa:
 
 @router.get("/spans/{span_id}")
 def read_span(span_id: str, session: Session = Depends(get_session)):  # noqa: B008
-    span = books_repo.get_span(session, span_id)
-    if span is None:
-        raise ServiceError("SPAN_NOT_FOUND", "无法找到对应原文证据。", 404)
-    block = books_repo.get_block(session, span.block_id)
-    if block is None:
-        raise ServiceError("SPAN_NOT_FOUND", "证据所属段落缺失。", 404)
-    document = require_document(session, block.document_id)
-    if not verify_span(block.text, span.start, span.end, span.quote_hash):
-        raise ServiceError(
-            "SPAN_INTEGRITY_ERROR",
-            "原文证据与当前文本不一致，已拒绝返回引文。",
-            409,
-            {"span_id": span.id},
-        )
-    section = books_repo.get_section(session, document.id, block.section_id)
-    path, path_source = (
-        books_repo.resolve_section_path(document, section)
-        if section is not None
-        else ([], "flat")
-    )
-    return {
-        "id": span.id,
-        "document_id": document.id,
-        "block_id": block.id,
-        "start": span.start,
-        "end": span.end,
-        "exact_text": slice_span(block.text, span.start, span.end),
-        "quote_hash": span.quote_hash,
-        "source_role": span.source_role,
-        "section_id": block.section_id,
-        "section_path": path,
-        "section_path_source": path_source,
-        "source_locator": block.source_locator or {},
-    }
+    return evidence_service.read_span(session, span_id=span_id).model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------

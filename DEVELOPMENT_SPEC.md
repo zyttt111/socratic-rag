@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.3（2026-12-14）  
+> 文档状态：开发基线 v1.4（2026-12-14）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -14,6 +14,8 @@
 **v1.2 变更（2026-12-14，M6）**：修正中文精确检索方案——实测 FTS5 `unicode61` 会把连续 CJK 文本当成整段 token，仅用 jieba 预分词影子列无法保证 ≥2 字中文召回；改为 **CJK 2-gram 影子列 + 原文确定性切片**（附录 A.1、A.6）。同时明确 M6 精确检索只返回候选区间、`span_id=None`，不持久化 Span（8.2、10.3）；补充 `exact_index_meta` 表、`POST /api/v1/search/exact` 与 `POST /documents/{id}/reindex` 的真实语义（6.3、7.4.2、14.3、14.4.1）。
 
 **v1.3 变更（2026-12-14，M7）**：落定向量检索契约——`VectorIndex` Protocol、`block_embeddings`／`vector_index_meta` 表、`EMBEDDING_*` 配置语义、`search_semantic` 与 RRF Hybrid 的降级规则（8.2.1、10.4、18.1、附录 A.2、A.7）。语义索引与精确索引的状态分别报告（`semantic_index_status`），不得用一个状态掩盖另一路失败。
+
+**v1.4 变更（2026-12-14，M8）**：落定 Span 持久化归属与上下文工具契约——`spans` 的唯一写入口是 `app/services/evidence.py`，ID 由 `(block_id,start,end,source_role)` 确定性派生并去重（8.2.2、6.3）；`read_span` 工具支持 `span_id` 或 `block_id+start+end` 两种输入，坐标由后端校验并现算哈希（10.5）；`read_neighbors` 不自动物化 Span（8.3、10.6）；EvidencePacket 由 Repository/服务组装并按作者分组（8.4）；新增 `GET /blocks/{id}/neighbors`、`POST /spans`、`POST /context/resolve`、`POST /evidence/packet`（14.4、14.4.2）；Gate A 的 Span 物化脚手架改由正式服务承担（14.4）。`GET /spans/{id}` 响应字段统一为 `span_id`（原 `id`），并新增 `section_id`／`integrity_ok`。决策记录见附录 A.8。
 
 ## 0. 如何结合 Claude 使用本文档
 
@@ -201,7 +203,11 @@ v1.1 起，**作者**是跨书对比的稳定维度；**哲学立场**先作为�
 - [ ] 非 DRM MOBI 在配置 Calibre 后可转换并复用导入流程。
 - [ ] 所有直接引文都能点击跳回并高亮原文。
 - [ ] 自动测试证明：模型伪造 `span_id` 时不会输出引文。
+- [ ] 自动测试证明：同一坐标的 Span 重复物化返回同一 ID，且 `quote_hash` 由后端现算（M8）。
 - [ ] 自动测试证明：证据不足时系统返回明确的不可定位状态。
+- [ ] 自动测试证明：邻段按阅读顺序逐 Block 返回，当前段不被截断，超出 `max_chars` 只舍弃尾部（M8）。
+- [ ] 自动测试证明：消歧不猜测（Anchor 自相矛盾 → `CONTEXT_REQUIRED`，位置失效 → `POSITION_STALE`）（M8）。
+- [ ] 自动测试证明：EvidencePacket 按作者分组，缺失作者为空组且不计入其他作者（M8）。
 - [ ] 连续句读能够读取前后段，而不是只读取孤立 Chunk。
 - [ ] 关闭并重新打开浏览器后，回到该书最近阅读位置。
 - [ ] 不选择书籍也能发起会话；跨作者问题按作者分别给出原文证据，并明确标出缺失作者。
@@ -537,7 +543,7 @@ class StudyAnswer(BaseModel):
 | `sections` | `id,document_id,parent_id,title,reading_order,source_href` | 目录树与章节 |
 | `blocks` | `id,section_id,text,text_hash,reading_order,block_type,source_role,source_locator_json` | 稳定文本块；`source_role` 供证据过滤 |
 | `block_links` | `id,source_block_id,target_block_id,link_type` | 脚注、尾注和内部引用；外部链接不入库 |
-| `spans` | `id,block_id,start,end,quote_hash,source_role,created_by_run_id` | 可复用证据坐标 |
+| `spans` | `id,block_id,start,end,quote_hash,source_role,created_by_run_id` | 可复用证据坐标（M8 起由 `app/services/evidence.py` 唯一写入，见 8.2.2） |
 | `reading_positions` | `id,document_id,section_id,block_id,selection_start,selection_end,pinned,updated_at` | 当前阅读位置，每本书一行，覆盖写 |
 | `concepts` | `id,work_id,canonical_name,aliases_json,status` | 概念主体 |
 | `concept_mentions` | `id,concept_id,span_id,mention_kind,verification_status` | 概念出现、定义或限定 |
@@ -556,6 +562,8 @@ class StudyAnswer(BaseModel):
 **精确检索索引（M6）**：FTS 虚表 `search_exact_index`（`block_id`、`document_id`、`section_id`、`author_key`、`source_role`、`block_type` 均 UNINDEXED，`shadow` 列由 CJK 2-gram 与英文/数字词组成）是派生索引，可从 `blocks` 与文档元数据完整重建。原文仍是唯一事实源；`exact_text` 由 Repository 按 `block.text` 切出（7.4.2、8.2）。
 
 **语义索引（M7）**：`block_embeddings` 只保存向量与可过滤元数据，不保存任何文本副本；向量必须能解析回唯一 Block。`provider`／`model`／`dim` 构成 manifest 身份，与 `vector_index_meta` 不一致时视为未就绪，返回 `INDEX_NOT_READY`，不得混用不同模型的向量。
+
+**Span 身份（M8）**：证据坐标的身份键是 `(block_id, start, end, source_role)`；`quote_hash` 是由 Block 原文现算的校验值，不是外部输入。同一 Block 上同一区间与来源身份只允许一行 `spans`（唯一索引），因此重复引用返回同一 `span_id`。`spans` 是派生物：块文本或 Block 被替换后，旧 Span 的哈希校验会失败，读取时显式返回 `SPAN_INTEGRITY_ERROR`，不得静默修正坐标或返回近似文本。
 
 **笔记归属（EX1）**：`notes` 与长期记忆分两层。笔记是直接可写的工作区，不做确认；只有用户显式「提升为记忆」才生成 `memories`。`origin=ai` 的笔记必须携带 `source_run_id` 与 `source_span_ids`（来源可追溯），且 `origin` 一旦写入不可改为 `user`。`notes` 不以级联外键挂在 `documents` 上，删书时由应用层标记 `status=source_stale`，不得随 Document 物理删除。
 
@@ -1028,6 +1036,53 @@ API 与工具层不得感知具体实现。
 - 语义命中默认整 Block：`match_start=0`、`match_end=len(block.text)`，`exact_text` 仍由 Repository 切片。
 - 语义命中不得自动生成 Span；Span 持久化规则与 M6 相同（见 8.2）。
 
+### 8.2.2 Span 物化与直接引文来源（M8，v1.4）
+
+`spans` 的唯一写入口是 `app/services/evidence.py::materialize_span`，API、工具与验收代码都不直接写表。
+
+**输入与校验**
+
+- 输入是 Block 内坐标 `(block_id, start, end)` 与来源身份 `source_role`；**不接受外部 `quote_hash`**。
+- 校验：Block 存在且属于 `ready` 文档；`0 <= start < end <= len(block.text)`；
+  `source_role` 与 `block.source_role` 一致（不一致返回 `INVALID_ARGUMENTS`，不做静默改写）。
+- `quote_hash = text_hash(block.text[start:end])` 由后端现算。`exact_text` 只在读取时由
+  `slice_span` 现切，不缓存进数据库。
+- 任一条件失败返回 `SPAN_INTEGRITY_ERROR`（坐标越界或哈希不一致）或 `INVALID_ARGUMENTS`
+  （来源身份不符），禁止降级为模型复述原文。
+
+**身份与幂等**
+
+```text
+span_id = "span_" + short_digest(block_id, str(start), str(end), source_role)
+```
+
+同一坐标与来源身份重复物化返回已有行（幂等，不新建），并发重复写入由唯一索引兜底后重查。
+`created_by_run_id` 仅在 Agent Run 内物化时写入；M8 的工具与 API 路径为 `null`，M13 的
+CitationRenderer 复用同一函数并附加 Run 身份。
+
+**写入时机**
+
+| 路径 | 是否物化 Span |
+|---|---|
+| `search_exact` / `search_semantic` / `search_hybrid` | 不物化（只返回候选区间，见 8.2） |
+| 工具 `read_span`（`span_id` 或 `block_id+start+end`） | 物化（get_or_create） |
+| 工具 `read_neighbors` | 默认不物化；返回 `span_ids: []`，需要引用时再调用 `read_span` |
+| EvidencePacket 组装 | 只接受已存在的 `span_id`；不新建 |
+| `POST /spans`、`GET /spans/{id}` | 前者物化，后者只读 |
+
+这样检索保持只读，Span 数量与“实际被读取/引用的证据”成正比。
+
+### 8.3 上下文读取（M8，v1.4）
+
+`resolve_reading_context` 的优先级与输出见 10.2；实现要求：
+
+- 显式 Anchor 必须解析到唯一 `(document, section, block)`，且 Block 属于该 Document；
+  不一致返回 `CONTEXT_REQUIRED` 并给出候选，不静默改写。
+- 回退到 `reading_positions` 时，若位置失效按 7.8 返回 `POSITION_STALE`，不跳回书首。
+- 消歧：仅在能唯一确定时才返回 `resolved_anchor`；多个同标题候选返回 `CONTEXT_REQUIRED`
+  + 候选列表；没有任何候选返回 `CONTEXT_REQUIRED` 且候选为空。
+- 工具结果同时返回 `resolved_scope`（单书时长度为 1，会话模式为空表示书库）。
+
 `read_neighbors` 不按固定 Chunk 读取，而按 Block 阅读顺序扩展：
 
 ```text
@@ -1038,7 +1093,18 @@ API 与工具层不得感知具体实现。
 ＋与当前 Block 关联的注释
 ```
 
-达到 `max_chars` 时确定性截断，并返回 `truncated=true`。截断时优先保留当前 Block，不得把当前段截没。
+- 扩展单位是 Block，不把邻段拼成丢失边界的大字符串；结果逐 Block 返回，保留 `reading_order`。
+- 默认只扩展 `block_type in (paragraph, heading, quote)` 的有效正文块；`source_role` 取
+  当前 Block 的 `source_role`（默认 `primary_text`），注释单独放在 `notes` 列表。
+- 前方/后方不足 N/M 时按实际返回，`has_more_before`／`has_more_after` 如实标注；
+  没有后续 Block 时不得续编或引用其他章节内容。
+- 达到 `max_chars`（默认 12000，上限 20000）时确定性截断并返回 `truncated=true`。
+  截断优先级：**当前 Block 必须完整保留**；剩余预算按与当前 Block 的阅读距离由近及远分配
+  （前一段、后一段、前两段、后两段……），同距离时后段优先；返回时仍按阅读顺序排列。
+  当前 Block 单独超限时仍完整返回并标 `truncated=true`。被舍弃的 Block 不出现在 `blocks` 中，
+  并在 `notes` 中说明。
+- `include_notes=true` 时返回附着于已返回 Block 的用户笔记摘要（正文、类型、来源、状态、
+  选区），不返回其他文档的笔记。
 
 ### 8.4 EvidencePacket
 
@@ -1071,12 +1137,27 @@ class EvidencePacket(BaseModel):
     groups: list[EvidenceGroup] = []
     section_context: list[str]
     retrieval_notes: list[str]
+    missing_authors: list[str] = []
     truncated: bool = False
 ```
 
 `exact_text` 只能由 Repository 根据坐标生成，LLM 不得构造或修改。
 `coverage=not_in_library` 表示用户点名了该作者，但书库没有其作品；此时该组 `items` 必须为空，
 Agent 只能告知缺失并建议上传，不得借用其他作者证据代答。
+
+**组装规则（M8，v1.4）**
+
+- EvidencePacket 由服务端组装，输入是已存在的 Span 集合（来自 `read_span` 或检索候选经
+  `materialize_span`）；组装本身不创建 Span，也不调用模型。
+- 分组键为 `author_key`（缺失时为空字符串），`author_name` 取 `works.author`，组内按阅读顺序
+  稳定排序；`work_ids` 为组内出现的作品 ID 集合。单书模式恰好一个 `found` 组。
+- 每个 `EvidenceItem` 的 `exact_text` 在读取时现切并逐条校验哈希；任一 Span 校验失败返回
+  `SPAN_INTEGRITY_ERROR`，不返回部分 Packet。
+- `section_context` 是 Anchor 所在 Block 的章节路径（无 Anchor 时为空），不是各组路径的拼接。
+- 用户点名但书库没有的 `author_key` 生成 `coverage=not_in_library` 的空组并计入 `missing_authors`；
+  书库有该作者但本次没有证据时生成 `coverage=no_relevant_passage` 的空组。
+- 请求的 Span 总数上限 32；超过即 `truncated=true` 并按输入顺序取前 32 条，同时在
+  `retrieval_notes` 中说明。未知 Span → `SPAN_NOT_FOUND`（不跳过、不静默丢弃）。
 
 ### 8.5 证据充分性的最低规则
 
@@ -1315,10 +1396,30 @@ run.cancelled
 2. 若会话未提供 Anchor 且模式为 `compare`／会话模式，返回 `resolved_scope`（书库范围）与
    `resolved_anchor=null`，不强制选书；
 3. 阅读模式下使用 `reading_positions` 中该书最近位置；
-4. 若用户问题包含可唯一识别的书名和位置，则检索确认；
+4. 若用户问题包含可唯一识别的书名和位置，则检索确认（P0 由调用方把解析结果作为显式
+   Anchor 传入；工具本身不做自然语言书名解析，留给 M14 的教学编排）；
 5. 仍不唯一则返回 `CONTEXT_REQUIRED` 和候选，不猜测。
 
-输出：`resolved_anchor`、`resolved_scope`、候选列表或缺失字段。
+输出：
+
+```json
+{
+  "resolved_anchor": {
+    "work_id": "work_x", "edition_id": "edition_x", "document_id": "doc_x",
+    "section_id": "sec_x", "block_id": "block_x",
+    "selection_start": null, "selection_end": null
+  },
+  "resolved_scope": {"document_ids": ["doc_x"], "section_id": null, "source_roles": ["primary_text"]},
+  "candidates": [],
+  "missing": []
+}
+```
+
+`resolved_anchor` 可空：会话模式返回 `null`，`resolved_scope` 为空 `document_ids`（书库范围）。
+`candidates` 只在消歧/校正时给出可选项（不含 Block 原文）；`missing` 列出无法满足的字段。
+Anchor 自相矛盾（Block 不属于该 Document，或 `section_id` 与 Block 所属章节不一致）时返回
+`CONTEXT_REQUIRED`，不静默改写 Anchor。Document 不存在返回 `DOCUMENT_NOT_FOUND`；文档未 `ready`
+按 14.4 返回 `DOCUMENT_NOT_READY`／`DOCUMENT_DELETING`；位置失效返回 `POSITION_STALE`。
 
 ### 10.3 `search_exact`
 
@@ -1354,18 +1455,26 @@ FTS 影子文本不得用于生成引文。
 
 ### 10.5 `read_span`
 
-输入：
+输入（二选一）：既有 Span，或 Block 内坐标（M8，v1.4）：
 
 ```json
-{
-  "span_id": "span_x",
-  "include_section_path": true
-}
+{"span_id": "span_x", "include_section_path": true}
 ```
 
-输出：精确原文、Block、章节路径、SourceRole、可用 Locator、完整性校验结果。
+```json
+{"block_id": "block_x", "start": 0, "end": 12, "source_role": "primary_text",
+ "include_section_path": true}
+```
 
-这是直接引文的主要来源。若哈希校验失败，返回 `SPAN_INTEGRITY_ERROR`，禁止降级为模型复述原文。
+输出：`span_id`、`block_id`、`document_id`、`start`、`end`、`exact_text`（后端按坐标现切）、
+`quote_hash`、`source_role`、章节路径、可用 Locator、`integrity_ok=true`。
+
+- 两个输入同时给出且指向不同坐标 → `INVALID_ARGUMENTS`。
+- 坐标输入先经 `materialize_span`（8.2.2）校验并 get_or_create，再按同一规则返回；
+  越界或哈希不一致 → `SPAN_INTEGRITY_ERROR`，`source_role` 与 Block 不一致 → `INVALID_ARGUMENTS`。
+- `span_id` 不存在 → `SPAN_NOT_FOUND`；Span 所属 Block 缺失 → `SPAN_NOT_FOUND`。
+- 这是直接引文的主要来源。哈希校验失败返回 `SPAN_INTEGRITY_ERROR`，禁止降级为模型复述原文。
+- 工具不缓存 `exact_text`：每次读取都从 Block 原文现切，Block 被替换后旧 Span 会显式失败。
 
 ### 10.6 `read_neighbors`
 
@@ -1381,9 +1490,32 @@ FTS 影子文本不得用于生成引文。
 }
 ```
 
-输出：按阅读顺序排列的 Block、每个 Block 的可用 Span、关联注释和截断标记。
+输出：
 
-要求：当前 Block 必须位于明确位置；不能将邻段拼成一个丢失边界的大字符串。
+```json
+{
+  "document_id": "doc_x",
+  "section_id": "sec_x",
+  "section_path": ["第一卷", "第二章"],
+  "section_path_source": "toc",
+  "anchor_block_id": "block_x",
+  "blocks": [
+    {"block_id": "block_a", "reading_order": 3, "block_type": "paragraph",
+     "source_role": "primary_text", "text": "原文", "is_anchor": false, "span_ids": []}
+  ],
+  "notes": [{"note_id": "note_x", "block_id": "block_x", "note_type": "annotation",
+             "origin": "user", "status": "active"}],
+  "truncated": false,
+  "has_more_before": false,
+  "has_more_after": true
+}
+```
+
+要求：当前 Block 必须位于明确位置（`is_anchor=true`，且必须存在于 `blocks` 中、完整保留）；
+不能将邻段拼成一个丢失边界的大字符串；`before`／`after` 有上限（各 ≤ 10），
+`max_chars` 上限 20000，超限返回 `INVALID_ARGUMENTS`。除非 Anchor 指定整段落区间
+（`selection_start`／`selection_end` 均为空），否则不自动物化 Span（`span_ids` 为空）。
+Anchor 的 Block 不属于 `document_id` 或不存在 → `BLOCK_NOT_FOUND`。
 
 ### 10.7 `find_concept_mentions`
 
@@ -1400,8 +1532,13 @@ FTS 影子文本不得用于生成引文。
 
 `mention_kind`：`any / occurrence / definition_candidate / qualification`。
 
-输出：按阅读顺序排列的候选 Mention、证据 Span、`author_key`、判定状态。P0 中
-`definition_candidate` 只是候选，不是自动事实。
+输出：按阅读顺序排列的候选 Mention，每项含 `block_id`、`document_id`、`author_key`、
+`match_start`／`match_end`、`exact_text`（后端切片）、`matched_term`、章节路径、
+`mention_kind`、`verification_status`。P0 中 `definition_candidate` 只是启发式候选
+（出现“是/指/所谓/定义为”等定义语境的邻近文本），不是自动事实，`verification_status`
+固定为 `candidate`；`qualification` 同理只标候选。`concept` 为空、别名超过 8 个、
+结果 `limit` 超过 10 → `INVALID_ARGUMENTS`；范围内无 ready 文档 → `NO_EVIDENCE`。
+本工具不写 `concept_mentions` 表、不创建 Concept；Span 由上层按需 `read_span` 物化。
 
 ### 10.8 `get_learner_memory`
 
@@ -1832,7 +1969,8 @@ OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/t
 | GET | `/api/v1/documents/{id}/toc` | 目录树，按 TOC 节点派生 `section_id` |
 | GET | `/api/v1/documents/{id}/sections/{section_id}/blocks?limit=&cursor=` | 按游标读取正文块；cursor 为尾 `reading_order` |
 | GET | `/api/v1/blocks/{block_id}` | Block 与章节路径 |
-| GET | `/api/v1/blocks/{block_id}/neighbors` | 前后文调试与普通阅读（M8 实现，M3 不提供） |
+| GET | `/api/v1/blocks/{block_id}/neighbors` | 前后文读取（M8）；支持 `before/after/max_chars/include_notes` |
+| POST | `/api/v1/spans` | 物化 Block 内坐标 Span（M8）；坐标与哈希由后端校验，幂等 |
 | GET | `/api/v1/spans/{span_id}` | 精确证据及 Locator；哈希校验失败返回 `SPAN_INTEGRITY_ERROR` |
 | PUT | `/api/v1/documents/{id}/position` | 保存最近阅读位置（见 7.8） |
 | GET | `/api/v1/documents/{id}/position` | 读取最近阅读位置；无记录 204，失效 `POSITION_STALE` |
@@ -1859,13 +1997,20 @@ OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/t
   `[section.title]` 时为 `flat`（见 6.3.1）。
 - `links` 只返回已落库的内部链接；外部链接不入库（见 6.3「外部链接持久化」）。
 - `exact_text` 字段只出现在 Span 响应中，由后端按 Block 文本现算，不接受缓存或模型复述。
+  Span 响应（M8 起）：`span_id, block_id, document_id, start, end, exact_text, quote_hash,
+  source_role, section_id, section_path, section_path_source, source_locator, integrity_ok`；
+  原 `id` 字段改名为 `span_id`，并新增 `section_id`／`integrity_ok`。
 
-**Gate A 期间的 Span 来源（M5）。** 检索（M6／M7）与 CitationRenderer（M13）之前，
+**Gate A 期间的 Span 来源（M5，后被 M8 取代）。** 检索（M6／M7）与 CitationRenderer（M13）之前，
 任何 API 都不创建 `spans` 行。Gate A 路径中的“调用 Span API”由验收代码
 （`tests/integration/test_gate_a.py`、`scripts/gate_a_audit.py`）按坐标物化：
 取 `ready` Block，`0 <= start < end <= len(block.text)`，`quote_hash = text_hash(block.text[start:end])`，
 写入一行 `spans` 后再走 `GET /spans/{id}` 校验 `exact_text == block.text[start:end]`。
 这仅是验收脚手架，不改变公开契约，也不提前定义 M6 的候选区间或 M13 的持久化规则。
+
+**M8 起（v1.4）**：Span 物化改由正式服务 `app/services/evidence.py` 承担（8.2.2），
+`POST /api/v1/spans` 与 `read_span` 工具走同一函数；验收代码的脚手架可保留作对照，
+但不再新增只存在于测试里的写路径。
 
 ### 14.4.1 精确检索 API 与索引重建（M6，v1.2）
 
@@ -1877,6 +2022,33 @@ OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/t
 | POST | `/api/v1/search/semantic` | 按 `BookScope` 的语义检索；返回整 Block 候选与语义排名（M7） |
 | POST | `/api/v1/search/hybrid` | RRF 合并精确与语义；Embedding 不可用时降级为精确并标注 |
 | POST | `/api/v1/documents/{document_id}/reindex` | 从 `blocks` 全量重建该文档精确索引；幂等 |
+
+### 14.4.2 上下文与证据 API（M8，v1.4）
+
+这组端点把 10.2／10.5–10.7 的工具契约以确定性 REST 暴露，供前端调试、脚本与后续
+Tool Runtime（M9）包装；它们不调用模型、不产生业务副作用（`POST /spans` 只物化幂等坐标）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/context/resolve` | 消歧并返回 `resolved_anchor`／`resolved_scope`；不唯一返回 `CONTEXT_REQUIRED` |
+| GET | `/api/v1/blocks/{block_id}/neighbors` | `read_neighbors`：按阅读顺序扩展，当前 Block 完整保留，确定性截断 |
+| POST | `/api/v1/spans` | `read_span` 的物化形态：`block_id+start+end(+source_role)` → 幂等 Span |
+| POST | `/api/v1/evidence/packet` | 由既有 `span_ids` 组装按作者分组的 EvidencePacket；不新建 Span |
+
+请求／响应字段以第 10 节工具契约为准；错误码沿用 9.4。证据与上下文端点都只读
+`ready` 文档，未 `ready` 时按 14.4 返回 `DOCUMENT_NOT_READY`／`DOCUMENT_DELETING`。
+`POST /evidence/packet` 请求体：
+
+```json
+{
+  "span_ids": ["span_x"],
+  "scope": {"document_ids": ["doc_x"]},
+  "anchor": {"document_id": "doc_x", "section_id": "sec_x", "block_id": "block_x"},
+  "missing_author_keys": ["zhuangzi"]
+}
+```
+
+`anchor` 可空；`missing_author_keys` 用于生成 `coverage=not_in_library` 空组。
 
 `POST /api/v1/search/exact` 请求：
 
@@ -2345,6 +2517,21 @@ LLM 生成：本地或云端（按当前配置）
 - 删除或重建后索引行与命中一致，不残留已删 Block 的命中；
 - 手动删除 FTS 行后正文、TOC 与 Span API 仍完整可用，重建后恢复检索。
 
+#### 上下文与证据（M8，v1.4）
+
+- Span 物化：同坐标重复调用返回同一 `span_id`；`quote_hash` 由后端现算；
+- 坐标越界／`start >= end`／哈希不一致 → `SPAN_INTEGRITY_ERROR`；
+  `source_role` 与 Block 不一致 → `INVALID_ARGUMENTS`；
+- `read_span` 两个输入同时给出且坐标不同 → `INVALID_ARGUMENTS`；未知 Span → `SPAN_NOT_FOUND`；
+- 读取 Span 时 Block 文本被替换 → `SPAN_INTEGRITY_ERROR`，不返回近似文本；
+- `read_neighbors`：前/后不足 N/M 按实际返回；当前 Block 完整保留且 `is_anchor=true`；
+  `max_chars` 截断只舍弃尾部；当前 Block 单独超限仍完整返回并标 `truncated=true`；
+- 邻段跨章节时章节路径取当前 Block 所属章节，逐 Block 返回不拼串；
+- `resolve_reading_context`：显式 Anchor 优先；位置失效 → `POSITION_STALE`；
+  多候选 → `CONTEXT_REQUIRED`；会话模式返回空 `document_ids`；
+- `find_concept_mentions`：别名匹配、`definition_candidate` 只标 `candidate`、不写概念表；
+- EvidencePacket：按作者分组、未知 Span 报错、超过 32 条截断、`not_in_library` 空组无证据。
+
 ### 17.2 集成测试
 
 至少保留以下真实路径：
@@ -2717,6 +2904,10 @@ Gate A 期间 `spans` 由验收代码按坐标物化（见 14.4），不提前�
 - 测试无后续原文、上下文不唯一和空书库范围。
 
 **DoD**：连续读取保留 Block 边界；所有 `exact_text` 由 Repository 生成；作者分组由元数据而非模型决定。
+
+**M8 落地补充（v1.4）**：Span 物化归属 `app/services/evidence.py`；`read_span` 接受
+`span_id` 或坐标；检索不物化 Span；`read_neighbors` 默认不返回 Span；EvidencePacket 只接受既有 Span
+（8.2.2、8.3、8.4、10.5–10.7）。
 
 #### Day 11：Model Gateway、Tool Runtime 与事件
 
@@ -3237,3 +3428,15 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D17 | `EMBEDDING_DIM`/`EMBEDDING_MODEL` 与 manifest 不一致 → `INDEX_NOT_READY` | 禁止混用不同模型的向量；不静默降级成错误结果 |
 | D18 | Embedding 不可用时 Hybrid 降级 Exact，标 `mode=exact` | 保持可用性且不谎称 Hybrid 成功（Gate B 验收） |
 | D19 | 语义命中默认整 Block，`exact_text` 仍由 Repository 切片 | 与 M6 引文规则一致；Span 持久化仍属 M13 |
+
+### A.8 M8 上下文与 EvidencePacket 决策（2026-12-14）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D20 | Span 持久化归属 `app/services/evidence.py`，坐标由后端校验、`quote_hash` 后端现算 | 引文完整性能程序化保证；调用方不能自报哈希（CLAUDE.md 第 1 条） |
+| D21 | `span_id = short_digest(block_id, start, end, source_role)`，同坐标幂等复用 | 引用可跨 Run／跨会话稳定；重复读取不膨胀表 |
+| D22 | 检索不物化 Span；`read_span` 才物化；`read_neighbors` 默认不物化 | 保持 M6/M7 只读语义；Span 数量与实际被引用证据成正比（D10 的延伸） |
+| D23 | `read_span` 同时接受 `span_id` 与 `block_id+start+end` | 邻段/检索候选可直接成为证据，无需先做一次检索 |
+| D24 | `read_neighbors` 逐 Block 返回并强制保留当前 Block，按距离由近及远分配预算 | 避免丢失边界的大字符串；截断不牺牲当前段（8.3） |
+| D25 | EvidencePacket 只接受既有 Span，按 `author_key` 分组，未知 Span 直接报错 | 证据门禁要求通过校验的集合；不静默跳过缺失证据（8.4） |
+| D26 | `find_concept_mentions` 只做候选，不写 `concept_mentions`、不建 Concept | P0 不做自动定义推断；概念表留给 M14 |

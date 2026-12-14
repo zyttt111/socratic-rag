@@ -5,23 +5,35 @@
  */
 
 import type {
+  AnchorCandidate,
   Author,
   Block,
+  BookScope,
   Capabilities,
+  ConceptMention,
+  ContextResolution,
   DeleteDocumentResult,
   DocumentDetail,
   DocumentSummary,
+  EvidenceGroup,
+  EvidenceItem,
+  EvidencePacket,
   ExactSearchResult,
   Health,
   ImportJob,
   JobStatusResult,
+  NeighborBlock,
+  NeighborNote,
+  NeighborResult,
   Note,
   QualityReport,
   QualitySummary,
+  ReadingAnchor,
   ReadingPosition,
   ReindexResult,
   SearchHit,
   SectionBlocks,
+  SpanView,
   TocNode,
   UploadResult,
   Work,
@@ -262,6 +274,137 @@ const reindexResult: Record<keyof ReindexResult, true> = {
   semantic_row_count: true,
 };
 
+const bookScope: Record<keyof BookScope, true> = {
+  document_ids: true,
+  work_ids: true,
+  author_keys: true,
+  section_id: true,
+  source_roles: true,
+};
+
+const spanView: Record<keyof SpanView, true> = {
+  span_id: true,
+  block_id: true,
+  document_id: true,
+  start: true,
+  end: true,
+  exact_text: true,
+  quote_hash: true,
+  source_role: true,
+  section_id: true,
+  section_path: true,
+  section_path_source: true,
+  source_locator: true,
+  integrity_ok: true,
+};
+
+const neighborBlock: Record<keyof NeighborBlock, true> = {
+  block_id: true,
+  reading_order: true,
+  block_type: true,
+  source_role: true,
+  text: true,
+  is_anchor: true,
+  span_ids: true,
+};
+
+const neighborNote: Record<keyof NeighborNote, true> = {
+  note_id: true,
+  block_id: true,
+  note_type: true,
+  origin: true,
+  status: true,
+  body_md: true,
+  selection_start: true,
+  selection_end: true,
+};
+
+const neighborResult: Record<keyof NeighborResult, true> = {
+  ok: true,
+  document_id: true,
+  section_id: true,
+  section_path: true,
+  section_path_source: true,
+  anchor_block_id: true,
+  blocks: true,
+  notes: true,
+  truncated: true,
+  has_more_before: true,
+  has_more_after: true,
+  messages: true,
+};
+
+const readingAnchor: Record<keyof ReadingAnchor, true> = {
+  work_id: true,
+  edition_id: true,
+  document_id: true,
+  section_id: true,
+  block_id: true,
+  selection_start: true,
+  selection_end: true,
+};
+
+const anchorCandidate: Record<keyof AnchorCandidate, true> = {
+  work_id: true,
+  work_title: true,
+  document_id: true,
+  section_id: true,
+  block_id: true,
+  section_path: true,
+};
+
+const contextResolution: Record<keyof ContextResolution, true> = {
+  ok: true,
+  resolved_anchor: true,
+  resolved_scope: true,
+  candidates: true,
+  missing: true,
+};
+
+const conceptMention: Record<keyof ConceptMention, true> = {
+  block_id: true,
+  document_id: true,
+  author_key: true,
+  section_path: true,
+  match_start: true,
+  match_end: true,
+  exact_text: true,
+  matched_term: true,
+  mention_kind: true,
+  verification_status: true,
+};
+
+const evidenceItem: Record<keyof EvidenceItem, true> = {
+  span_id: true,
+  document_id: true,
+  author_key: true,
+  work_title: true,
+  section_path: true,
+  block_id: true,
+  start: true,
+  end: true,
+  exact_text: true,
+  source_role: true,
+};
+
+const evidenceGroup: Record<keyof EvidenceGroup, true> = {
+  author_key: true,
+  author_name: true,
+  work_ids: true,
+  items: true,
+  coverage: true,
+};
+
+const evidencePacket: Record<keyof EvidencePacket, true> = {
+  anchor: true,
+  scope: true,
+  groups: true,
+  section_context: true,
+  retrieval_notes: true,
+  missing_authors: true,
+  truncated: true,
+};
+
 const lists = {
   health,
   capabilities,
@@ -283,6 +426,18 @@ const lists = {
   searchHit,
   exactSearchResult,
   reindexResult,
+  bookScope,
+  spanView,
+  neighborBlock,
+  neighborNote,
+  neighborResult,
+  readingAnchor,
+  anchorCandidate,
+  contextResolution,
+  conceptMention,
+  evidenceItem,
+  evidenceGroup,
+  evidencePacket,
 };
 
 export const payloadKeys: Record<string, string[]> = Object.fromEntries(

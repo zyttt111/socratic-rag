@@ -1,4 +1,12 @@
 {
+  "anchorCandidate": [
+    "block_id",
+    "document_id",
+    "section_id",
+    "section_path",
+    "work_id",
+    "work_title"
+  ],
   "author": [
     "aliases",
     "canonical_name",
@@ -20,6 +28,13 @@
     "source_role",
     "text"
   ],
+  "bookScope": [
+    "author_keys",
+    "document_ids",
+    "section_id",
+    "source_roles",
+    "work_ids"
+  ],
   "capabilities": [
     "calibre_path_configured",
     "embedding",
@@ -31,6 +46,25 @@
     "mobi",
     "semantic_index_status",
     "vector_index"
+  ],
+  "conceptMention": [
+    "author_key",
+    "block_id",
+    "document_id",
+    "exact_text",
+    "match_end",
+    "match_start",
+    "matched_term",
+    "mention_kind",
+    "section_path",
+    "verification_status"
+  ],
+  "contextResolution": [
+    "candidates",
+    "missing",
+    "ok",
+    "resolved_anchor",
+    "resolved_scope"
   ],
   "deleteDocumentResult": [
     "already_deleted",
@@ -77,6 +111,34 @@
     "work_id",
     "work_title"
   ],
+  "evidenceGroup": [
+    "author_key",
+    "author_name",
+    "coverage",
+    "items",
+    "work_ids"
+  ],
+  "evidenceItem": [
+    "author_key",
+    "block_id",
+    "document_id",
+    "end",
+    "exact_text",
+    "section_path",
+    "source_role",
+    "span_id",
+    "start",
+    "work_title"
+  ],
+  "evidencePacket": [
+    "anchor",
+    "groups",
+    "missing_authors",
+    "retrieval_notes",
+    "scope",
+    "section_context",
+    "truncated"
+  ],
   "exactSearchResult": [
     "items",
     "notes",
@@ -115,6 +177,39 @@
     "progress",
     "stage",
     "status"
+  ],
+  "neighborBlock": [
+    "block_id",
+    "block_type",
+    "is_anchor",
+    "reading_order",
+    "source_role",
+    "span_ids",
+    "text"
+  ],
+  "neighborNote": [
+    "block_id",
+    "body_md",
+    "note_id",
+    "note_type",
+    "origin",
+    "selection_end",
+    "selection_start",
+    "status"
+  ],
+  "neighborResult": [
+    "anchor_block_id",
+    "blocks",
+    "document_id",
+    "has_more_after",
+    "has_more_before",
+    "messages",
+    "notes",
+    "ok",
+    "section_id",
+    "section_path",
+    "section_path_source",
+    "truncated"
   ],
   "note": [
     "block_id",
@@ -168,6 +263,15 @@
     "unmatched_toc_items",
     "warnings"
   ],
+  "readingAnchor": [
+    "block_id",
+    "document_id",
+    "edition_id",
+    "section_id",
+    "selection_end",
+    "selection_start",
+    "work_id"
+  ],
   "reindexResult": [
     "document_id",
     "rebuilt_at",
@@ -200,6 +304,21 @@
     "next_cursor",
     "section_id",
     "section_title"
+  ],
+  "spanView": [
+    "block_id",
+    "document_id",
+    "end",
+    "exact_text",
+    "integrity_ok",
+    "quote_hash",
+    "section_id",
+    "section_path",
+    "section_path_source",
+    "source_locator",
+    "source_role",
+    "span_id",
+    "start"
   ],
   "tocNode": [
     "children",

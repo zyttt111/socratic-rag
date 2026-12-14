@@ -189,6 +189,12 @@ class BlockLink(TimestampMixin, Base):
 
 
 class Span(TimestampMixin, Base):
+    """证据坐标（spec 6.3、8.2.2）。
+
+    身份键 `(block_id, start, end, source_role)` 由唯一索引保证，重复物化返回同一行；
+    `quote_hash` 由服务层按 Block 原文现算，不是调用方输入。
+    """
+
     __tablename__ = "spans"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -202,6 +208,10 @@ class Span(TimestampMixin, Base):
     created_by_run_id: Mapped[str | None] = mapped_column(String(64))
 
     block: Mapped[Block] = relationship(back_populates="spans")
+
+    __table_args__ = (
+        Index("uq_spans_identity", "block_id", "start", "end", "source_role", unique=True),
+    )
 
 
 class Concept(TimestampMixin, Base):

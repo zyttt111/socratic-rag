@@ -104,6 +104,39 @@ def _record(api: TestClient) -> dict[str, list[str]]:
     payloads["reindexResult"] = api.post(
         f"/api/v1/documents/{other['document_id']}/reindex"
     ).json()
+
+    first_block = blocks["items"][0]
+    span = api.post(
+        "/api/v1/spans",
+        json={"block_id": first_block["id"], "start": 0, "end": min(8, len(first_block["text"]))},
+    )
+    assert span.status_code == 200, span.text
+    payloads["spanView"] = span.json()
+    payloads["neighborResult"] = api.get(
+        f"/api/v1/blocks/{first_block['id']}/neighbors",
+        params={"document_id": document_id, "before": 1, "after": 1},
+    ).json()
+    payloads["contextResolution"] = api.post(
+        "/api/v1/context/resolve", json={"document_id": document_id}
+    ).json()
+    payloads["conceptMention"] = api.post(
+        "/api/v1/context/concept-mentions",
+        json={"scope": {"document_ids": [other["document_id"]]}, "concept": "人籁"},
+    ).json()["items"][0]
+    payloads["evidencePacket"] = api.post(
+        "/api/v1/evidence/packet",
+        json={"span_ids": [payloads["spanView"]["span_id"]], "scope": {"document_ids": [document_id]}},
+    ).json()
+
+    # 嵌套类型也纳入快照，避免内部结构漂移。
+    payloads["bookScope"] = payloads["contextResolution"]["resolved_scope"]
+    payloads["readingAnchor"] = payloads["contextResolution"]["resolved_anchor"]
+    payloads["anchorCandidate"] = payloads["contextResolution"]["candidates"][0]
+    payloads["neighborBlock"] = payloads["neighborResult"]["blocks"][0]
+    payloads["neighborNote"] = payloads["neighborResult"]["notes"][0]
+    payloads["evidenceItem"] = payloads["evidencePacket"]["groups"][0]["items"][0]
+    payloads["evidenceGroup"] = payloads["evidencePacket"]["groups"][0]
+
     deleted = api.delete(f"/api/v1/documents/{other['document_id']}")
     assert deleted.status_code == 200, deleted.text
     payloads["deleteDocumentResult"] = deleted.json()

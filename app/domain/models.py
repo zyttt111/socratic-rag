@@ -90,6 +90,108 @@ class ReadingAnchor(BaseModel):
     selection_start: int | None = None
     selection_end: int | None = None
 
+    @model_validator(mode="after")
+    def _check_selection(self) -> "ReadingAnchor":
+        if (self.selection_start is None) != (self.selection_end is None):
+            raise ValueError("selection_start and selection_end must both be set or both be null")
+        return self
+
+
+class AnchorCandidate(BaseModel):
+    """消歧候选：只给定位信息，不携带 Block 原文（spec 10.2）。"""
+
+    work_id: str | None = None
+    work_title: str | None = None
+    document_id: str | None = None
+    section_id: str | None = None
+    block_id: str | None = None
+    section_path: list[str] = Field(default_factory=list)
+
+
+class SpanView(BaseModel):
+    """`read_span` 输出（spec 10.5）：`exact_text` 由后端按坐标现切。"""
+
+    span_id: str
+    block_id: str
+    document_id: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    exact_text: str
+    quote_hash: str
+    source_role: SourceRole
+    section_id: str | None = None
+    section_path: list[str] = Field(default_factory=list)
+    section_path_source: Literal["toc", "flat"] = "toc"
+    source_locator: dict[str, Any] = Field(default_factory=dict)
+    integrity_ok: bool = True
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "SpanView":
+        if self.start >= self.end:
+            raise ValueError("span start must be < span end")
+        return self
+
+
+class NeighborBlock(BaseModel):
+    block_id: str
+    reading_order: int
+    block_type: str
+    source_role: SourceRole
+    text: str
+    is_anchor: bool = False
+    span_ids: list[str] = Field(default_factory=list)
+
+
+class NeighborNote(BaseModel):
+    note_id: str
+    block_id: str
+    note_type: str
+    origin: str
+    status: str
+    body_md: str
+    selection_start: int | None = None
+    selection_end: int | None = None
+
+
+class NeighborResult(BaseModel):
+    """`read_neighbors` 输出（spec 10.6、14.4.2）。"""
+
+    ok: bool = True
+    document_id: str
+    section_id: str | None = None
+    section_path: list[str] = Field(default_factory=list)
+    section_path_source: Literal["toc", "flat"] = "toc"
+    anchor_block_id: str
+    blocks: list[NeighborBlock] = Field(default_factory=list)
+    notes: list[NeighborNote] = Field(default_factory=list)
+    truncated: bool = False
+    has_more_before: bool = False
+    has_more_after: bool = False
+    messages: list[str] = Field(default_factory=list)
+
+
+class ConceptMention(BaseModel):
+    """`find_concept_mentions` 候选（P0 只做候选，不写概念表，spec 10.7）。"""
+
+    block_id: str
+    document_id: str
+    author_key: str = ""
+    section_path: list[str] = Field(default_factory=list)
+    match_start: int = Field(ge=0)
+    match_end: int = Field(ge=0)
+    exact_text: str
+    matched_term: str
+    mention_kind: Literal["occurrence", "definition_candidate", "qualification"]
+    verification_status: Literal["candidate"] = "candidate"
+
+
+class ConceptMentionsResult(BaseModel):
+    ok: bool = True
+    concept: str
+    items: list[ConceptMention] = Field(default_factory=list)
+    truncated: bool = False
+    notes: list[str] = Field(default_factory=list)
+
 
 class AuthorRef(BaseModel):
     """作者维度（spec 6.2）。`key` 为跨书稳定的规范化分组键。"""
@@ -114,6 +216,53 @@ class BookScope(BaseModel):
         if self.section_id is not None and len(self.document_ids) != 1:
             raise ValueError("section_id requires exactly one document scope")
         return self
+
+
+class ContextResolution(BaseModel):
+    """`resolve_reading_context` 输出（spec 10.2、14.4.2）。"""
+
+    ok: bool = True
+    resolved_anchor: ReadingAnchor | None = None
+    resolved_scope: BookScope
+    candidates: list[AnchorCandidate] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+
+
+class EvidenceItem(BaseModel):
+    """EvidencePacket 的单条证据（spec 8.4）。"""
+
+    span_id: str
+    document_id: str
+    author_key: str = ""
+    work_title: str = ""
+    section_path: list[str] = Field(default_factory=list)
+    block_id: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    exact_text: str
+    source_role: SourceRole
+
+
+class EvidenceGroup(BaseModel):
+    """按作者分组的证据（spec 8.4）。"""
+
+    author_key: str
+    author_name: str = ""
+    work_ids: list[str] = Field(default_factory=list)
+    items: list[EvidenceItem] = Field(default_factory=list)
+    coverage: Literal["found", "not_in_library", "no_relevant_passage"] = "found"
+
+
+class EvidencePacket(BaseModel):
+    """证据集合（spec 8.4）：由服务端组装，不创建 Span。"""
+
+    anchor: ReadingAnchor | None = None
+    scope: BookScope
+    groups: list[EvidenceGroup] = Field(default_factory=list)
+    section_context: list[str] = Field(default_factory=list)
+    retrieval_notes: list[str] = Field(default_factory=list)
+    missing_authors: list[str] = Field(default_factory=list)
+    truncated: bool = False
 
 
 class RetrievalQuery(BaseModel):
@@ -159,25 +308,6 @@ class StudyAnswer(BaseModel):
     general_discussion: GeneralDiscussion | None = None
     teaching_prompt: str | None = None
     unresolved_issues: list[str] = Field(default_factory=list)
-
-
-class EvidenceItem(BaseModel):
-    span_id: str
-    document_id: str
-    section_path: list[str]
-    block_id: str
-    start: int
-    end: int
-    exact_text: str
-    source_role: SourceRole
-
-
-class EvidencePacket(BaseModel):
-    anchor: ReadingAnchor | None = None
-    items: list[EvidenceItem] = Field(default_factory=list)
-    section_context: list[str] = Field(default_factory=list)
-    retrieval_notes: list[str] = Field(default_factory=list)
-    truncated: bool = False
 
 
 class Citation(BaseModel):

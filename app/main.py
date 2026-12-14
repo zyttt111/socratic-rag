@@ -162,11 +162,12 @@ def create_app() -> FastAPI:
 
 def register_routes(app: FastAPI) -> None:
     """挂载业务路由。新增 API 模块时在这里 include_router，不要写进 create_app。"""
-    from app.api import books, health, imports, notes, search
+    from app.api import books, context, health, imports, notes, search
 
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(imports.router, prefix="/api/v1")
     app.include_router(books.router, prefix="/api/v1")
+    app.include_router(context.router, prefix="/api/v1")
     app.include_router(notes.router, prefix="/api/v1")
     app.include_router(search.router, prefix="/api/v1")
     app.include_router(health.page_router)

@@ -269,3 +269,145 @@ export interface ReindexResult {
   semantic_index_status: string;
   semantic_row_count: number;
 }
+
+/** M8 上下文与证据（spec 8.2.2、8.4、10.2、10.5–10.7、14.4.2）。 */
+
+export type SourceRole =
+  | "primary_text"
+  | "translator_note"
+  | "secondary_interpretation"
+  | "ai_interpretation"
+  | "learner_note";
+
+/** 检索范围（spec 6.2）；空 document_ids 表示整个书库。 */
+export interface BookScope {
+  document_ids: string[];
+  work_ids: string[];
+  author_keys: string[];
+  section_id: string | null;
+  source_roles: SourceRole[];
+}
+
+/** `read_span` 输出：exact_text 由后端按坐标现切。 */
+export interface SpanView {
+  span_id: string;
+  block_id: string;
+  document_id: string;
+  start: number;
+  end: number;
+  exact_text: string;
+  quote_hash: string;
+  source_role: SourceRole;
+  section_id: string | null;
+  section_path: string[];
+  section_path_source: "toc" | "flat";
+  source_locator: Record<string, unknown>;
+  integrity_ok: boolean;
+}
+
+export interface NeighborBlock {
+  block_id: string;
+  reading_order: number;
+  block_type: string;
+  source_role: SourceRole;
+  text: string;
+  is_anchor: boolean;
+  span_ids: string[];
+}
+
+export interface NeighborNote {
+  note_id: string;
+  block_id: string;
+  note_type: NoteType;
+  origin: NoteOrigin;
+  status: NoteStatus;
+  body_md: string;
+  selection_start: number | null;
+  selection_end: number | null;
+}
+
+export interface NeighborResult {
+  ok: boolean;
+  document_id: string;
+  section_id: string | null;
+  section_path: string[];
+  section_path_source: "toc" | "flat";
+  anchor_block_id: string;
+  blocks: NeighborBlock[];
+  notes: NeighborNote[];
+  truncated: boolean;
+  has_more_before: boolean;
+  has_more_after: boolean;
+  messages: string[];
+}
+
+export interface ReadingAnchor {
+  work_id: string;
+  edition_id: string;
+  document_id: string;
+  section_id: string;
+  block_id: string;
+  selection_start: number | null;
+  selection_end: number | null;
+}
+
+export interface AnchorCandidate {
+  work_id: string | null;
+  work_title: string | null;
+  document_id: string | null;
+  section_id: string | null;
+  block_id: string | null;
+  section_path: string[];
+}
+
+export interface ContextResolution {
+  ok: boolean;
+  resolved_anchor: ReadingAnchor | null;
+  resolved_scope: BookScope;
+  candidates: AnchorCandidate[];
+  missing: string[];
+}
+
+export interface ConceptMention {
+  block_id: string;
+  document_id: string;
+  author_key: string;
+  section_path: string[];
+  match_start: number;
+  match_end: number;
+  exact_text: string;
+  matched_term: string;
+  mention_kind: "occurrence" | "definition_candidate" | "qualification";
+  verification_status: "candidate";
+}
+
+export interface EvidenceItem {
+  span_id: string;
+  document_id: string;
+  author_key: string;
+  work_title: string;
+  section_path: string[];
+  block_id: string;
+  start: number;
+  end: number;
+  exact_text: string;
+  source_role: SourceRole;
+}
+
+export interface EvidenceGroup {
+  author_key: string;
+  author_name: string;
+  work_ids: string[];
+  items: EvidenceItem[];
+  coverage: "found" | "not_in_library" | "no_relevant_passage";
+}
+
+export interface EvidencePacket {
+  anchor: ReadingAnchor | null;
+  scope: BookScope;
+  groups: EvidenceGroup[];
+  section_context: string[];
+  retrieval_notes: string[];
+  missing_authors: string[];
+  truncated: boolean;
+}
