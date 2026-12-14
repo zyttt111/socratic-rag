@@ -92,6 +92,9 @@ async def capabilities():
         "mobi": _calibre_available(),
         "calibre_path_configured": bool(settings.calibre_converter_path),
         "embedding": _embedding_configured(),
+        "embedding_model": settings.embedding_model or None,
+        "embedding_dim": settings.embedding_dim,
+        "semantic_index_status": "configured" if _embedding_configured() else "not_configured",
         "llm": _model_configured(),
         "vector_index": "numpy",  # sqlite-vec 未落地前的默认适配器，见 spec 附录 A
         "exact_index": "fts5",
@@ -112,6 +115,8 @@ async def read_settings():
         "model_name": settings.model_name or None,
         "embedding_provider": settings.embedding_provider or None,
         "embedding_model": settings.embedding_model or None,
+        "embedding_dim": settings.embedding_dim,
+        "embedding_batch_size": settings.embedding_batch_size,
         "agent_max_steps": settings.agent_max_steps,
         "agent_max_tool_failures": settings.agent_max_tool_failures,
         "retrieval_limit": settings.retrieval_limit,

@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     embedding_provider: str = ""
     embedding_model: str = ""
     embedding_api_key: str = ""
+    embedding_base_url: str = "https://api.openai.com/v1"
+    embedding_dim: int = Field(default=1536, ge=1)
+    embedding_batch_size: int = Field(default=64, ge=1, le=2048)
 
     # Agent / 检索约束
     agent_max_steps: int = 8

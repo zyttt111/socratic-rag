@@ -24,7 +24,7 @@ from app.importers.base import (
     short_digest,
 )
 from app.importers.index_plan import section_path_for
-from app.repository import exact_index
+from app.repository import exact_index, vector_index
 from app.repository.models import (
     Author,
     Block,
@@ -182,6 +182,7 @@ def clear_document_children(session: Session, document_id: str) -> None:
     M6 起同时清理该文档的 FTS 行，避免旧 Block 命中残留（7.4.2）。
     """
     exact_index.delete_document_index(session, document_id)
+    vector_index.delete_document_vectors(session, document_id)
     session.execute(delete(Block).where(Block.document_id == document_id))
     session.execute(delete(Section).where(Section.document_id == document_id))
     session.flush()
@@ -633,8 +634,9 @@ def delete_document_rows(session: Session, document_id: str) -> dict | None:
     stale_memories = mark_evidence_stale(session, span_ids)
     stale_notes = mark_notes_source_stale(session, document_id)
 
-    # M6：同一事务删除 FTS 行与 meta；派生清理不写 warnings（7.7、A.6）。
+    # M6：同一事务删除 FTS 行与 meta；M7：同步删除语义向量与 manifest。
     exact_index.delete_document_index(session, document_id)
+    vector_index.delete_document_vectors(session, document_id)
 
     session.delete(document)
     session.commit()

@@ -41,6 +41,9 @@ const capabilities: Record<keyof Capabilities, true> = {
   mobi: true,
   calibre_path_configured: true,
   embedding: true,
+  embedding_model: true,
+  embedding_dim: true,
+  semantic_index_status: true,
   llm: true,
   vector_index: true,
   exact_index: true,
@@ -255,6 +258,8 @@ const reindexResult: Record<keyof ReindexResult, true> = {
   row_count: true,
   tokenizer: true,
   rebuilt_at: true,
+  semantic_index_status: true,
+  semantic_row_count: true,
 };
 
 const lists = {

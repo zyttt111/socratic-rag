@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -388,6 +389,51 @@ class ExactIndexMeta(TimestampMixin, Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tokenizer: Mapped[str] = mapped_column(String(64), nullable=False, default="cjk-bigram+unicode61")
     index_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1")
+    build_started_at: Mapped[datetime | None] = mapped_column()
+    build_finished_at: Mapped[datetime | None] = mapped_column()
+    error_code: Mapped[str | None] = mapped_column(String(64))
+
+
+class BlockEmbedding(TimestampMixin, Base):
+    """语义索引记录，一条 Block 一行（spec 8.2.1、A.7 D16）。
+
+    `embedding` 以 float32 小端字节存储；`dim` 单列冗余，便于 manifest 校验时
+    不反序列化向量。向量必须能解析回唯一 Block，不保存文本副本。
+    """
+
+    __tablename__ = "block_embeddings"
+
+    block_id: Mapped[str] = mapped_column(
+        ForeignKey("blocks.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    section_id: Mapped[str | None] = mapped_column(String(64))
+    author_key: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    source_role: Mapped[str] = mapped_column(String(32), nullable=False, default="primary_text")
+    block_type: Mapped[str] = mapped_column(String(16), nullable=False, default="paragraph")
+    reading_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    dim: Mapped[int] = mapped_column(Integer, nullable=False)
+    index_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1")
+    embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class VectorIndexMeta(TimestampMixin, Base):
+    """语义索引状态与 manifest，每文档一行（spec 8.2.1）。"""
+
+    __tablename__ = "vector_index_meta"
+
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    dim: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    index_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1")
+    parser_version: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     build_started_at: Mapped[datetime | None] = mapped_column()
     build_finished_at: Mapped[datetime | None] = mapped_column()
     error_code: Mapped[str | None] = mapped_column(String(64))

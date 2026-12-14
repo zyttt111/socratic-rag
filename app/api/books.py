@@ -27,7 +27,8 @@ from app.config import get_settings
 from app.domain.enums import DocumentStatus
 from app.domain.spans import slice_span, verify_span
 from app.repository import books as books_repo
-from app.repository import exact_index
+from app.repository import exact_index, vector_index
+from app.retrieval import embeddings
 from app.services import covers
 from app.services import deletions as deletion_log
 from app.services import imports as import_service
@@ -169,7 +170,11 @@ def reindex_document(
     document_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ):
-    """从 blocks 全量重建精确索引；幂等（spec 14.4.1）。"""
+    """从 blocks 全量重建索引；幂等（spec 14.4.1）。
+
+    精确索引失败返回 500；语义索引只在配置了 Embedding 时构建，失败标 degraded
+    并计入响应，不阻断精确检索与正文。
+    """
     document = require_document(session, document_id)
     if document.status != DocumentStatus.READY.value:
         raise ServiceError("DOCUMENT_NOT_READY", "书籍尚未完成导入。", 409)
@@ -183,12 +188,32 @@ def reindex_document(
         raise ServiceError(
             "INTERNAL_ERROR", "索引重建失败，请查看本地日志。", 500, {"document_id": document_id}
         ) from exc
+
+    semantic_status = "not_configured"
+    semantic_row_count = 0
+    provider = embeddings.create_embedding_provider(get_settings())
+    if provider is not None:
+        try:
+            vector_meta = vector_index.build_document_index(
+                session, document, provider,
+                batch_size=get_settings().embedding_batch_size,
+            )
+            session.commit()
+            semantic_status = vector_meta.status if vector_meta else "pending"
+            semantic_row_count = vector_meta.row_count if vector_meta else 0
+        except Exception:  # noqa: BLE001 - 语义失败只降级
+            session.rollback()
+            vector_index.mark_degraded(session, document_id, error_code="INDEX_BUILD_FAILED")
+            session.commit()
+            semantic_status = "degraded"
     return {
         "document_id": document.id,
         "status": meta.status,
         "row_count": meta.row_count,
         "tokenizer": meta.tokenizer,
         "rebuilt_at": meta.build_finished_at.isoformat() if meta.build_finished_at else None,
+        "semantic_index_status": semantic_status,
+        "semantic_row_count": semantic_row_count,
     }
 
 

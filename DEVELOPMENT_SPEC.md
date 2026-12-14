@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.2（2026-12-14）  
+> 文档状态：开发基线 v1.3（2026-12-14）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -12,6 +12,8 @@
 **v1.1 变更（2026-12-12）**：在 v1.0 基线之上补充四项产品需求——跨会话阅读位置、书内证据问答、按作者的多书对比、书籍删除契约；新增 `AuthorRef`、`BookScope`、作者归属校验、`compare` 教学策略与显式一般性讨论。决策记录见附录 A.5。P0 边界不变：四周、单用户、本地优先、原文坐标与证据门禁不可绕过。
 
 **v1.2 变更（2026-12-14，M6）**：修正中文精确检索方案——实测 FTS5 `unicode61` 会把连续 CJK 文本当成整段 token，仅用 jieba 预分词影子列无法保证 ≥2 字中文召回；改为 **CJK 2-gram 影子列 + 原文确定性切片**（附录 A.1、A.6）。同时明确 M6 精确检索只返回候选区间、`span_id=None`，不持久化 Span（8.2、10.3）；补充 `exact_index_meta` 表、`POST /api/v1/search/exact` 与 `POST /documents/{id}/reindex` 的真实语义（6.3、7.4.2、14.3、14.4.1）。
+
+**v1.3 变更（2026-12-14，M7）**：落定向量检索契约——`VectorIndex` Protocol、`block_embeddings`／`vector_index_meta` 表、`EMBEDDING_*` 配置语义、`search_semantic` 与 RRF Hybrid 的降级规则（8.2.1、10.4、18.1、附录 A.2、A.7）。语义索引与精确索引的状态分别报告（`semantic_index_status`），不得用一个状态掩盖另一路失败。
 
 ## 0. 如何结合 Claude 使用本文档
 
@@ -548,8 +550,12 @@ class StudyAnswer(BaseModel):
 | `document_tags` | `id,document_id,tag_type,label,source,created_at` | 立场等标签（P1）；`source` 为 `user`／`imported`／`ai_proposed`，AI 标签不自动生效 |
 | `notes` | `id,document_id,work_id,block_id,selection_start,selection_end,note_type,origin,body_md,source_run_id,source_span_ids,status,created_at,updated_at` | 用户工作区笔记（EX1）；不参与证据门禁；删除书时标记 `source_stale`，正文保留 |
 | `exact_index_meta` | `document_id,status,row_count,tokenizer,index_version,build_started_at,build_finished_at,error_code` | 每文档一行，记录精确检索索引的真实构建状态（M6，见 7.4.2）；`status` ∈ `ready`／`degraded`／`pending` |
+| `block_embeddings` | `block_id(主键),document_id,section_id,author_key,source_role,block_type,provider,model,dim,index_version,embedding(BLOB),created_at` | 语义索引的派生记录，一条 Block 一行（M7，见 8.2.1）；可从 `blocks` 完整重建；删除文档时同事务清理 |
+| `vector_index_meta` | `document_id,provider,model,dim,index_version,parser_version,status,row_count,build_started_at,build_finished_at,error_code` | 每文档一行，记录语义索引状态与 manifest（M7）；模型／维度变更即视为需要重建 |
 
 **精确检索索引（M6）**：FTS 虚表 `search_exact_index`（`block_id`、`document_id`、`section_id`、`author_key`、`source_role`、`block_type` 均 UNINDEXED，`shadow` 列由 CJK 2-gram 与英文/数字词组成）是派生索引，可从 `blocks` 与文档元数据完整重建。原文仍是唯一事实源；`exact_text` 由 Repository 按 `block.text` 切出（7.4.2、8.2）。
+
+**语义索引（M7）**：`block_embeddings` 只保存向量与可过滤元数据，不保存任何文本副本；向量必须能解析回唯一 Block。`provider`／`model`／`dim` 构成 manifest 身份，与 `vector_index_meta` 不一致时视为未就绪，返回 `INDEX_NOT_READY`，不得混用不同模型的向量。
 
 **笔记归属（EX1）**：`notes` 与长期记忆分两层。笔记是直接可写的工作区，不做确认；只有用户显式「提升为记忆」才生成 `memories`。`origin=ai` 的笔记必须携带 `source_run_id` 与 `source_span_ids`（来源可追溯），且 `origin` 一旦写入不可改为 `user`。`notes` 不以级联外键挂在 `documents` 上，删书时由应用层标记 `status=source_stale`，不得随 Document 物理删除。
 
@@ -778,6 +784,8 @@ v1.1 新增字段：
   `exact_index_status`／`semantic_index_status`，不得用一个“ready”掩盖另一路失败。
   M6 以 `exact_index_status` 报告精确索引（7.4.2），`index_status` 暂保留为兼容别名，
   值等于 `exact_index_status`；M7 落地后再拆分。
+  v1.3：`semantic_index_status` 独立报告语义索引（`not_configured`／`pending`／`ready`／`degraded`），
+  两路状态分别给出，互不覆盖。
 
 报告中的数值必须来自实际解析，不使用占位数字冒充结果。
 
@@ -980,7 +988,45 @@ M6 的实现固定为前者：精确检索是只读路径，不写 `spans`，也
   单个汉字查询无法在 bigram 索引上稳定复现区间，M6 明确返回 `INVALID_ARGUMENTS`（提示至少 2 字），
   不做“有时命中、有时不命中”的前缀猜测。
 
-### 8.3 动态上下文窗口
+### 8.2.1 语义检索与 Hybrid（M7，v1.3）
+
+**Embedding Provider**
+
+- 统一走 OpenAI 兼容的 `/v1/embeddings`（`EMBEDDING_PROVIDER` 仅作能力标识），
+  由 `EMBEDDING_BASE_URL` 指向端点；密钥只从环境读取。
+- 只发送当前 Block 文本，不发送文件名、路径、笔记或整本书；日志只记录计数、耗时与错误码。
+- 批量大小取 `EMBEDDING_BATCH_SIZE`；批量失败整批重试一次，仍失败则该文档语义索引
+  `status=degraded`，精确检索不受影响。
+- 未配置 Embedding 时，`search_semantic` 返回 `INDEX_NOT_READY`；`search_hybrid` 降级为精确检索，
+  响应标 `mode=exact` 与 `degraded_reason=embedding_unavailable`，**不得声称完成了 Hybrid**。
+
+**`VectorIndex` Protocol**
+
+```python
+class VectorIndex(Protocol):
+    def add(self, records: list[VectorRecord]) -> None: ...
+    def search(self, query: list[float], scope: BookScope,
+               limit: int, exclude_block_ids: list[str] | None = None) -> list[VectorHit]: ...
+    def delete_document(self, document_id: str) -> None: ...
+```
+
+第一版实现为 numpy 暴力 cosine（spec 附录 A.2），`sqlite-vec` 只能作为后续可选后端，
+API 与工具层不得感知具体实现。
+
+**索引身份与就绪判定**
+
+- `vector_index_meta` 记录 `provider/model/dim/index_version/parser_version`；
+  当前配置与 manifest 不一致（维度或模型变更）→ `INDEX_NOT_READY`，必须重建，不静默混用。
+- 语义范围解析与精确检索相同：由 Repository 先固定为 `ready` 文档 ID 列表；部分文档未就绪时
+  返回已就绪结果并标 `partial_index=true`／`skipped_document_ids`；全部未就绪才 `INDEX_NOT_READY`。
+
+**Hybrid 合并**
+
+- 两路各取 `limit` 个候选，按 Reciprocal Rank Fusion（`k=RETRIEVAL_RRF_K`）合并；
+  `RetrievalHit.exact_rank`／`semantic_rank` 必须如实记录来源排名（未参与的一路为 `null`）。
+- `combined_score` 使用 RRF 分数，不直接比较 FTS bm25 与 cosine 距离。
+- 语义命中默认整 Block：`match_start=0`、`match_end=len(block.text)`，`exact_text` 仍由 Repository 切片。
+- 语义命中不得自动生成 Span；Span 持久化规则与 M6 相同（见 8.2）。
 
 `read_neighbors` 不按固定 Chunk 读取，而按 Block 阅读顺序扩展：
 
@@ -1299,9 +1345,12 @@ FTS 影子文本不得用于生成引文。
 
 输入：与 `search_exact` 相同，使用 `BookScope`，可附 `exclude_block_ids`。
 
-输出：候选 Span、语义排名、章节路径。索引未就绪时返回 `INDEX_NOT_READY`，由 Agent 决定降级到精确检索。
+输出：候选 Block、`document_id`、`author_key`、章节路径、`semantic_rank`、`combined_score`。
+语义命中默认整 Block（`match_start=0`、`match_end=len(block.text)`），`exact_text` 由 Repository 切片。
+索引未就绪或模型／维度与 manifest 不一致时返回 `INDEX_NOT_READY`，由 Agent 决定降级到精确检索。
 
-要求：向量结果必须能映射回稳定 Block；禁止只保存漂浮的向量文本。
+要求：向量结果必须能映射回稳定 Block；禁止只保存漂浮的向量文本。`exclude_block_ids`
+用于避免与精确检索结果重复。
 
 ### 10.5 `read_span`
 
@@ -1825,6 +1874,8 @@ OpenAPI 没有响应 schema，因此新增字段必须同步 `frontend/src/api/t
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/v1/search/exact` | 按 `BookScope` 的精确检索；返回候选 Block、区间与后端切片 |
+| POST | `/api/v1/search/semantic` | 按 `BookScope` 的语义检索；返回整 Block 候选与语义排名（M7） |
+| POST | `/api/v1/search/hybrid` | RRF 合并精确与语义；Embedding 不可用时降级为精确并标注 |
 | POST | `/api/v1/documents/{document_id}/reindex` | 从 `blocks` 全量重建该文档精确索引；幂等 |
 
 `POST /api/v1/search/exact` 请求：
@@ -2444,6 +2495,20 @@ MODEL_TIMEOUT_SECONDS=
 ```
 
 密钥只从本地环境或本地私密配置读取，不提交仓库，不出现在 Trace 和导出中。
+
+**`EMBEDDING_*` 语义（v1.3）**
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `EMBEDDING_PROVIDER` | 空 | 能力标识，按 OpenAI 兼容协议调用；空 = 未配置，语义检索不可用 |
+| `EMBEDDING_MODEL` | 空 | 模型名；与 `vector_index_meta.model` 不一致即需重建 |
+| `EMBEDDING_API_KEY` | 空 | 密钥不回显，不进日志 |
+| `EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | 可指向自托管兼容端点（Ollama/vLLM/LM Studio 等） |
+| `EMBEDDING_DIM` | `1536` | 索引兼容性校验；与 manifest 不一致 → `INDEX_NOT_READY` |
+| `EMBEDDING_BATCH_SIZE` | `64` | 批量大小；失败整批重试一次后标 degraded |
+
+不配置 Embedding 时项目照常可用，仅丧失语义召回；`/api/v1/capabilities` 如实报告
+`embedding=false`、`semantic_index_status=not_configured`。
 
 ### 18.2 目标启动命令
 
@@ -3161,3 +3226,14 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D11 | 命中区间由原文确定性扫描，`exact_text` 由 Repository 切片 | 影子文本与 FTS 匹配词不能作为引文来源（CLAUDE.md 第 1 条） |
 | D12 | 索引状态存 `exact_index_meta`，`index_status` 暂为兼容别名 | 不破坏既有前端契约；M7 再拆 `exact_index_status`／`semantic_index_status` |
 | D13 | 部分文档未索引时返回已索引结果 + `partial_index=true` | 不让一本坏索引拖垮整库搜索；只有全无就绪索引才 `INDEX_NOT_READY` |
+
+### A.7 M7 向量检索决策（2026-12-14）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D14 | Embedding 统一走 OpenAI 兼容 `/v1/embeddings`，按配置切换 Provider | 拿 `.env` 就能跑；自托管大多兼容同一协议（DEV_PLAN §10.4） |
+| D15 | `VectorIndex` Protocol + numpy 暴力 cosine 为默认实现 | 万级 Block 足够；`sqlite-vec` 仅作可选后端，不暴露给 API/工具层（A.2） |
+| D16 | 语义索引记录存 `block_embeddings`，manifest 存 `vector_index_meta` | 向量只关联 Block，不存文本副本；模型/维度变更可判定需重建 |
+| D17 | `EMBEDDING_DIM`/`EMBEDDING_MODEL` 与 manifest 不一致 → `INDEX_NOT_READY` | 禁止混用不同模型的向量；不静默降级成错误结果 |
+| D18 | Embedding 不可用时 Hybrid 降级 Exact，标 `mode=exact` | 保持可用性且不谎称 Hybrid 成功（Gate B 验收） |
+| D19 | 语义命中默认整 Block，`exact_text` 仍由 Repository 切片 | 与 M6 引文规则一致；Span 持久化仍属 M13 |

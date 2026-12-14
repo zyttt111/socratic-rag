@@ -29,7 +29,7 @@ class RetrievalHit(BaseModel):
     match_start: int = Field(ge=0)
     match_end: int = Field(ge=0)
     exact_text: str
-    exact_rank: int = Field(ge=1)
+    exact_rank: int | None = None  # 语义命中可为空；M6 精确命中必填
     semantic_rank: int | None = None
     combined_score: float
     matched_terms: list[str] = Field(default_factory=list)
@@ -49,6 +49,19 @@ class ExactSearchResult(BaseModel):
     items: list[RetrievalHit] = Field(default_factory=list)
     partial_index: bool = False
     skipped_document_ids: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class SearchResult(BaseModel):
+    """M7 语义／Hybrid 检索响应（spec 8.2.1、14.4.1）。"""
+
+    ok: bool = True
+    query: str
+    mode: Literal["semantic", "hybrid", "exact"] = "semantic"
+    items: list[RetrievalHit] = Field(default_factory=list)
+    partial_index: bool = False
+    skipped_document_ids: list[str] = Field(default_factory=list)
+    degraded_reason: str | None = None
     notes: list[str] = Field(default_factory=list)
 
 

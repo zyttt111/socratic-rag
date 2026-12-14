@@ -18,6 +18,10 @@ export interface Capabilities {
   mobi: boolean;
   calibre_path_configured: boolean;
   embedding: boolean;
+  /** M7：当前 Embedding 模型与维度；未配置时仍给出配置默认值。 */
+  embedding_model: string | null;
+  embedding_dim: number;
+  semantic_index_status: string;
   llm: boolean;
   vector_index: string;
   exact_index: string;
@@ -239,7 +243,8 @@ export interface SearchHit {
   match_start: number;
   match_end: number;
   exact_text: string;
-  exact_rank: number;
+  /** 语义命中可为 null；M6 精确命中必填。 */
+  exact_rank: number | null;
   semantic_rank: number | null;
   combined_score: number;
   matched_terms: string[];
@@ -260,4 +265,7 @@ export interface ReindexResult {
   row_count: number;
   tokenizer: string;
   rebuilt_at: string | null;
+  /** M7：语义索引状态；未配置 Embedding 时为 not_configured。 */
+  semantic_index_status: string;
+  semantic_row_count: number;
 }

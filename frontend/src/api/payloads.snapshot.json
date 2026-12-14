@@ -23,10 +23,13 @@
   "capabilities": [
     "calibre_path_configured",
     "embedding",
+    "embedding_dim",
+    "embedding_model",
     "epub",
     "exact_index",
     "llm",
     "mobi",
+    "semantic_index_status",
     "vector_index"
   ],
   "deleteDocumentResult": [
@@ -169,6 +172,8 @@
     "document_id",
     "rebuilt_at",
     "row_count",
+    "semantic_index_status",
+    "semantic_row_count",
     "status",
     "tokenizer"
   ],
