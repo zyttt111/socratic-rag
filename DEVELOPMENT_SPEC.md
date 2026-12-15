@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.5（2026-12-14）  
+> 文档状态：开发基线 v1.6（2026-12-14）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -18,6 +18,8 @@
 **v1.4 变更（2026-12-14，M8）**：落定 Span 持久化归属与上下文工具契约——`spans` 的唯一写入口是 `app/services/evidence.py`，ID 由 `(block_id,start,end,source_role)` 确定性派生并去重（8.2.2、6.3）；`read_span` 工具支持 `span_id` 或 `block_id+start+end` 两种输入，坐标由后端校验并现算哈希（10.5）；`read_neighbors` 不自动物化 Span（8.3、10.6）；EvidencePacket 由 Repository/服务组装并按作者分组（8.4）；新增 `GET /blocks/{id}/neighbors`、`POST /spans`、`POST /context/resolve`、`POST /evidence/packet`（14.4、14.4.2）；Gate A 的 Span 物化脚手架改由正式服务承担（14.4）。`GET /spans/{id}` 响应字段统一为 `span_id`（原 `id`），并新增 `section_id`／`integrity_ok`。决策记录见附录 A.8。
 
 **v1.5 变更（2026-12-14，M9）**：落定模型网关与工具运行时契约——`ModelGateway` Protocol 与 `MODEL_PROVIDER`／`MODEL_BASE_URL` 语义（9.2、18.1）；工具调用的两阶段计时与线程执行模型、返回体上限（10.1）；`ServiceError` → `ToolError` 的 `retryable` 判定表（9.4）；会话/ Run 状态机、事件记录与 `run_id + sequence` 原子分配（8.7、16.1、16.2）；`study_sessions` 新增 `scope_json`（0006 迁移）。M9 只建基础设施，不实现 Agent Loop 与 HTTP API。决策记录见附录 A.9。
+
+**v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
 ## 0. 如何结合 Claude 使用本文档
 
@@ -1281,6 +1283,15 @@ Provider 具体字段只能留在 Adapter 内。业务层不得直接依赖某�
 - 超时（`MODEL_TIMEOUT_SECONDS`）在 Adapter 内落实；对 5xx／网络错误重试一次，2 次后
   转 `PROVIDER_UNAVAILABLE`（或 `TIMEOUT`）；不得把厂商原始异常类型泄漏到业务层。
 - 网关产生的事件由调用方（M10 Loop）发出；M9 不为 `complete()` 自动写库。
+- **历史回放形状（v1.6，M10）**：`messages` 是中性字典，不绑定任一厂商。Loop 追加历史时：
+  - assistant 轮：`{"role": "assistant", "content": str, "tool_calls": [{"id": str, "name": str, "arguments": dict}]}`
+    （`tool_calls` 缺省时不出现该键）；
+  - tool 轮：`{"role": "tool", "tool_call_id": str, "name": str, "content": "<ToolResult 的 JSON 字符串>"}`。
+
+  Adapter 负责把上述形状映射为厂商格式（OpenAI 的 `tool_calls[].function.arguments`、Anthropic 的
+  `tool_use` / `tool_result` block）。`_messages_for_lc` 只做形状校验（D27：厂商字段不出 Adapter）。
+  模型返回的 `tool_call.id` 必须非空且在一次 Run 内唯一；为空时由 M10 生成确定性 ID
+  `call_{step}_{index}`，否则无法构造合法的 tool 轮。
 
 ### 9.3 Tool Runtime 职责
 
@@ -1373,57 +1384,127 @@ UPLOAD_TOO_LARGE      上传体量超过 UPLOAD_MAX_BYTES
 IMPORT_INTERRUPTED    服务重启时发现未到终态的导入任务，已置为 failed，需要用户重试
 ```
 
-### 9.5 Agent Loop 参考骨架
+### 9.5 最小 Agent Loop（M10）
 
-以下伪代码描述自有接口，不冒充任何框架的真实 API：
+以下伪代码描述自有接口，不冒充任何框架的真实 API。v1.6 起它同时是**行为契约**：
 
 ```python
-MAX_STEPS = 8
-MAX_TOOL_FAILURES = 3
+MAX_STEPS = settings.agent_max_steps                      # 默认 8
+MAX_CONSECUTIVE_TOOL_FAILURES = settings.agent_max_tool_failures  # 默认 3
 
 
 async def run_agent(request, model, tools, events, cancel_token):
-    messages = build_initial_messages(request)
-    tool_failures = 0
+    messages = build_initial_messages(request)   # system + user
+    consecutive_failures = 0
+    failed_strategies: set[str] = set()
 
     for step in range(MAX_STEPS):
         if cancel_token.cancelled:
-            await events.emit("run.cancelled", {})
-            return cancelled_result()
+            return cancelled_result()              # 事件由调用方统一发
 
+        events.emit("model.started", {"step": step})
         response = await model.complete(
             ModelRequest(messages=messages, tools=tools.schemas())
         )
-        messages.append(response.assistant_message)
-        await events.emit("model.completed", {"step": step, "usage": response.usage})
+        events.emit("model.completed", {"step": step, "usage": response.usage})
 
         if not response.tool_calls:
-            return AgentDraft(message=response.assistant_message)
+            return AgentLoopResult(status="draft", message=response.assistant_message,
+                                   validated=False, steps=step + 1, usage=response.usage)
 
-        for call in response.tool_calls:
-            await events.emit("tool.started", {"step": step, "name": call["name"]})
-            result = await tools.execute(call["name"], call["arguments"], cancel_token)
-            await events.emit("tool.finished", {
-                "step": step, "name": call["name"], "ok": result.ok
-            })
-            messages.append(make_tool_observation(call, result))
-            tool_failures += 0 if result.ok else 1
+        messages.append(_assistant_turn(response))   # 携带 tool_calls（9.2）
 
-        if tool_failures >= MAX_TOOL_FAILURES:
-            return failed_result("TOO_MANY_TOOL_FAILURES")
+        for index, call in enumerate([_normalize_ids(response.tool_calls, step)]):
+            # 检索策略门禁：每个策略在一次 Run 内只允许失败一次
+            strategy = _retrieval_strategy(call["name"])   # exact / semantic / None
+            if strategy is not None and strategy in failed_strategies:
+                return failed_result("NO_EVIDENCE")        # 不得无限换词
+
+            result = await tools.execute(call["name"], call["arguments"], ...)
+            messages.append(_tool_turn(call, result))      # 9.2 历史回放形状
+
+            if not result.ok:
+                consecutive_failures += 1
+                if strategy is not None:
+                    failed_strategies.add(strategy)
+                if _is_stop_code(result.error.code) and not result.error.retryable:
+                    return _stop_for_error(result.error)  # 见 9.6 停止条件表
+                if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES:
+                    return failed_result("TOO_MANY_TOOL_FAILURES")
+            else:
+                consecutive_failures = 0                   # 成功即清零（连续失败语义）
 
     return failed_result("MAX_STEPS_EXCEEDED")
 ```
 
+实现约束：
+
+- **多工具串行**：一次模型响应里的多个 `tool_call` 按顺序逐个执行（10.1 “一次调用只执行一个”）。
+  一个调用失败不会中断同批剩余调用，但会计入连续失败；批结束后才检查熔断阈值。
+- **事件所有权**：`model.started` / `model.completed` 由 Loop 发出；`tool.started` / `tool.finished`
+  由 `ToolRuntime` 的 `event_sink` 发出（10.1），M10 通过 `ToolContext.step` 让工具事件携带
+  当前轮次，**不重复发**。`run.started` 与终态 `run.*` 事件属于 Run 生命周期，由 M11 发出。
+- **无工具返回**：返回 `AgentLoopResult(status="draft")`；`validated=False` 明确表示未经 M13
+  的结构与证据校验，调用方（M11）不得把它当作最终答案或引文来源展示。
+- **Observation 回填**：`ToolResult` 序列化为紧凑 JSON（`ensure_ascii=False`）放进 tool 轮，
+  已是 M9 的统一结构；Loop 不改写工具数据，也不从 Observation 里生成引文。
+
 ### 9.6 停止与降级规则
 
-- 默认最大模型轮次 8，最大连续工具失败 3；均为配置项。
-- 模型无工具调用时并不直接面向用户输出，还需经过结构和证据校验。
-- 同一种检索失败最多换一种检索方式，不允许无限扩大搜索。
+默认最大模型轮次 8，最大**连续**工具失败 3；均为配置项。停止条件是确定性的，不交给模型判断：
+
+| 触发 | M10 结果 | Run 错误码 / 状态 |
+|---|---|---|
+| 用户取消（模型调用前、工具批后、模型返回后都检查） | `status=cancelled` | M11 置 `cancelled` |
+| 工具返回 `CONTEXT_REQUIRED` | `status=needs_user_input` | M11 置 `completed`（`final_payload.status=needs_user_input`） |
+| 工具返回 `NO_EVIDENCE`（任何不可重试的搜索失败都视为“这一路已试尽”） | `status=needs_user_input` | 同上 |
+| 工具返回 `SPAN_INTEGRITY_ERROR` / `INVALID_ARGUMENTS` / `PERMISSION_DENIED` | `status=failed`，`error_code=该码` | M11 置 `failed` |
+| 工具返回 `CANCELLED` | `status=cancelled` | M11 置 `cancelled` |
+| 连续工具失败 ≥ `AGENT_MAX_TOOL_FAILURES` | `status=failed`，`error_code=TOO_MANY_TOOL_FAILURES` | M11 置 `failed` |
+| 模型轮次 ≥ `AGENT_MAX_STEPS` | `status=failed`，`error_code=MAX_STEPS_EXCEEDED` | M11 置 `failed` |
+| `ModelGateway` 抛 `GatewayError`（`PROVIDER_UNAVAILABLE`/`TIMEOUT`/`INTERNAL_ERROR`） | `status=failed`，`error_code=该码` | M11 置 `failed` |
+
+补充规则：
+
+- **每种检索策略在一次 Run 内最多试一次**：`search_exact` 与 `search_semantic` 各自在首次
+  失败（任何 `ok=false`）后进入“已试尽”集合；模型再次请求任一已试尽的检索工具时，Loop 立即
+  以 `NO_EVIDENCE` 结束，不再发起该次工具调用。`read_span` / `read_neighbors` / `find_concept_mentions`
+  不受此限，但仍计入连续失败熔断。M12 的 `refine_retrieval` 不得绕过该集合。
+- **成功即清零**：连续失败计数在任一工具成功时归零；阈值按调用粒度递增、按批检查。
 - 用户取消后不再写入记忆提案，不再发起新模型调用。
-- Provider 不可用时保留 Run 和事件，可稍后重试。
-- 达到步数上限时返回 `needs_user_input` 或可诊断失败，不生成伪答案。
+- Provider 不可用时保留 Run、事件与已完成的工具结果，可稍后重试。
+- 达到步数上限时返回 `MAX_STEPS_EXCEEDED`，不生成伪答案；若模型已经给出 draft，
+  未消耗到步数上限前不会把它升级为失败。
 - 所有事件使用 `run_id + sequence` 保证前端按顺序还原状态。
+
+### 9.8 M10 结果契约（`AgentLoopResult`）
+
+```python
+class AgentLoopResult(BaseModel):
+    status: Literal["draft", "needs_user_input", "failed", "cancelled"]
+    message: dict | None = None            # 最终 assistant 消息（仅 draft）
+    error_code: str | None = None          # 仅 failed
+    error_details: dict = {}               # 结构化字段，不含堆栈
+    evidence_span_ids: list[str] = []      # 本次 Run 物化/读取过的 Span
+    steps: int                             # 已完成的模型轮次
+    usage: dict = {}                       # 累计 token（仅 Provider 实际返回时）
+    validated: Literal[False] = False      # M13 之前恒为 False
+
+    @model_validator(mode="after")
+    def _check_status(self) -> "AgentLoopResult":
+        if self.status == "failed" and self.error_code is None:
+            raise ValueError("failed requires error_code")
+        if self.error_code is not None and self.error_code not in RUN_ERROR_CODES:
+            raise ValueError("error_code must come from spec 9.4")
+        if self.status == "draft" and self.message is None:
+            raise ValueError("draft requires message")
+        return self
+```
+
+- Loop 只发事件、返回结果；`study_runs` 状态转移由 M11 负责（D35 的分层延续）。
+- `evidence_span_ids` 只收集 `read_span` 实际返回的 `span_id`，用于 M13 白名单与前端证据卡片；
+  `search_exact` 的候选区间尚未物化 Spans，不计入。
+
 
 ### 9.7 Harness 事件类型
 
@@ -1471,8 +1552,8 @@ run.cancelled
 - 一次调用只执行一个 `tool_call`；并行／串行策略由 M10 决定，M9 不并行化。
 - Run 上下文中的 `read_span` 物化 Span 时写入 `created_by_run_id`；无 Run 上下文（REST、
   脚本）保持 `null`。工具层不直接写 `spans` 表，仍交给 `materialize_span`（8.2.2）。
-- 工具调用上下文 `ToolContext` 携带 `run_id`、`session_id`、`settings` 与取消令牌；
-  它只用于计时、日志与写入归属，不作为工具参数暴露给模型。
+- 工具调用上下文 `ToolContext` 携带 `run_id`、`session_id`、`settings`、取消令牌与当前 `step`；
+  它只用于计时、日志、事件与写入归属，不作为工具参数暴露给模型。
 - 取消检查在调用前与线程返回后各做一次；已取消的调用即使完成也返回 `CANCELLED`，
   但已发生的幂等写库不回滚（不承诺撤销副作用，M9 工具本身也不应产生非幂等副作用）。
 
@@ -3588,3 +3669,16 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D33 | `run_id + sequence` 在 Repository 同一事务内分配；SQLite 为事实源，JSONL 为镜像 | 事件顺序可还原、可去重；JSONL 失败不影响 Run（8.7、16.1） |
 | D34 | `study_sessions` 增加 `scope_json`（0006） | 与 6.3 表定义一致，避免把 `BookScope` 塞进 `user_anchor` 造成语义混杂 |
 | D35 | M9 只建 Harness 与持久化，不发 HTTP、不跑 Loop | 与 Day 11–12 切片一致；HTTP/SSE 留给 M11、循环留给 M10 |
+
+### A.10 M10 最小 Agent Loop 决策（2026-12-14）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D36 | 失败熔断按**连续**失败计数，任一工具成功即清零 | spec 9.6 正文与配置名（`AGENT_MAX_TOOL_FAILURES`）均为“连续”；9.5 伪代码的累计计数作废 |
+| D37 | 每种检索策略在一次 Run 内最多失败一次；再次请求已试尽策略时直接返回 `NO_EVIDENCE` | “同一种检索失败最多换一种检索方式”（9.6）落成确定性集合，不依赖模型自省；`read_span` 等非检索工具不受限 |
+| D38 | 多 `tool_call` 串行执行；一个失败不中断同批剩余调用，批结束后检查熔断 | 与 10.1 “一次调用只执行一个”一致；并行策略留待 M12 评估 |
+| D39 | `AgentDraft` 改为 `AgentLoopResult`（9.8），恒带 `validated=False` | M11 早于 M13，draft 不是最终答案；用显式字段防止被当作已校验引用来源 |
+| D40 | M10 只发 `model.started`/`model.completed`；`tool.*` 由 ToolRuntime 经 `ToolContext.step` 发出；`run.*` 归 M11 | 事件所有权单一，避免重复；step 经上下文传递而非包装 sink，保持 M9 API 不变 |
+| D41 | 历史回放使用项目中性形状，Adapter 负责映射为 LangChain／厂商格式；空或重复 `call.id` 由 Loop 生成确定性 ID | 真实 Provider 拒绝“tool 消息无前置 tool_calls”；FakeGateway 无法暴露该问题，故在 Adapter 边界补映射与测试 |
+| D42 | `STOP_ON_FAILURE` 由 9.4 表推导（全部不可重试码），`NEEDS_USER_INPUT` 为 `{CONTEXT_REQUIRED, NO_EVIDENCE}` | 不在两处重复维护错误码；9.4 表变更自动生效 |
+| D43 | M10 创建/推进 Run 状态仍属 M11；Loop 只读 settings 与注入的 model/tools | D35 的分层延续：Loop 可单测、可嵌入 LangGraph（M12），不拥有生命周期 |

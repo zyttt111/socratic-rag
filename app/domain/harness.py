@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.enums import RUN_ERROR_CODES, StudyMode
 from app.domain.models import BookScope, ReadingAnchor
 
 
@@ -115,3 +116,39 @@ class FindConceptMentionsArgs(BaseModel):
     aliases: list[str] = Field(default_factory=list, max_length=8)
     mention_kind: Literal["any", "occurrence", "definition_candidate", "qualification"] = "any"
     limit: int = Field(default=8, ge=1, le=10)
+
+
+class AgentLoopRequest(BaseModel):
+    """一次 Agent Loop 的输入；由 M11 构造，不含 Run 持久化字段（spec 9.5）。"""
+
+    question: str = Field(min_length=1)
+    mode: StudyMode = StudyMode.LOCATE
+    anchor: ReadingAnchor | None = None
+    scope: BookScope = Field(default_factory=BookScope)
+    history: list[dict[str, Any]] = Field(default_factory=list)
+    session_id: str | None = None
+
+
+class AgentLoopResult(BaseModel):
+    """M10 结果（spec 9.8）：只表达执行结果，终态与消息由 M11 负责。"""
+
+    status: Literal["draft", "needs_user_input", "failed", "cancelled"]
+    message: dict[str, Any] | None = None  # 仅 draft：最终 assistant 消息
+    error_code: str | None = None  # 仅 failed
+    error_details: dict[str, Any] = Field(default_factory=dict)
+    evidence_span_ids: list[str] = Field(default_factory=list)
+    steps: int = Field(default=0, ge=0)
+    usage: dict[str, int | float] = Field(default_factory=dict)
+    validated: Literal[False] = False
+
+    @model_validator(mode="after")
+    def _check_status(self) -> AgentLoopResult:
+        if self.status == "failed" and self.error_code is None:
+            raise ValueError("failed requires error_code")
+        if self.error_code is not None and self.error_code not in RUN_ERROR_CODES:
+            raise ValueError(f"error_code 必须来自 spec 9.4：{self.error_code}")
+        if self.status == "draft" and self.message is None:
+            raise ValueError("draft requires message")
+        if self.status != "draft" and self.message is not None:
+            raise ValueError("only draft carries message")
+        return self

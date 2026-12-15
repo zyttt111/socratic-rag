@@ -51,8 +51,8 @@ class Settings(BaseSettings):
     embedding_batch_size: int = Field(default=64, ge=1, le=2048)
 
     # Agent / 检索约束
-    agent_max_steps: int = 8
-    agent_max_tool_failures: int = 3
+    agent_max_steps: int = Field(default=8, ge=1)
+    agent_max_tool_failures: int = Field(default=3, ge=1)
     agent_max_repair_attempts: int = 2
     retrieval_limit: int = Field(default=8, ge=1, le=10)
     retrieval_rrf_k: int = 60

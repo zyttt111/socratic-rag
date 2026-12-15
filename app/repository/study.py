@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.domain.enums import RunStatus
+from app.domain.enums import RUN_ERROR_CODES, RunStatus
 from app.domain.models import BookScope, ReadingAnchor
 from app.importers.base import short_digest
 from app.repository.models import AgentEvent, StudyRun, StudySession
@@ -46,26 +46,6 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     RunStatus.FAILED.value: frozenset(),
     RunStatus.CANCELLED.value: frozenset(),
 }
-
-# spec 9.4 中的错误码；Run 失败时只允许记录这些，避免把堆栈或厂商字符串写进库。
-RUN_ERROR_CODES: frozenset[str] = frozenset(
-    {
-        "INVALID_ARGUMENTS",
-        "CONTEXT_REQUIRED",
-        "DOCUMENT_NOT_FOUND",
-        "DOCUMENT_NOT_READY",
-        "DOCUMENT_DELETING",
-        "NO_EVIDENCE",
-        "INDEX_NOT_READY",
-        "PROVIDER_UNAVAILABLE",
-        "TIMEOUT",
-        "CANCELLED",
-        "PERMISSION_DENIED",
-        "INTERNAL_ERROR",
-        "TOO_MANY_TOOL_FAILURES",
-        "MAX_STEPS_EXCEEDED",
-    }
-)
 
 
 def _now() -> datetime:

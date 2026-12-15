@@ -119,6 +119,38 @@ class RunStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+# spec 9.4 的统一错误码（工具与 Run 共用）；导入阶段错误码在 `ImportErrorCode`。
+TOOL_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "INVALID_ARGUMENTS",
+        "CONTEXT_REQUIRED",
+        "DOCUMENT_NOT_FOUND",
+        "BLOCK_NOT_FOUND",
+        "SECTION_NOT_FOUND",
+        "DOCUMENT_NOT_READY",
+        "SPAN_NOT_FOUND",
+        "SPAN_INTEGRITY_ERROR",
+        "NO_EVIDENCE",
+        "INDEX_NOT_READY",
+        "DOCUMENT_DELETING",
+        "POSITION_STALE",
+        "AUTHOR_NOT_IN_LIBRARY",
+        "COVER_NOT_FOUND",
+        "PROVIDER_UNAVAILABLE",
+        "TIMEOUT",
+        "CANCELLED",
+        "PERMISSION_DENIED",
+        "INTERNAL_ERROR",
+    }
+)
+
+# Run 终态与 Agent Loop 失败还必须能记录这两个循环级错误码（spec 9.5、9.8）。
+RUN_ERROR_CODES: frozenset[str] = TOOL_ERROR_CODES | {
+    "TOO_MANY_TOOL_FAILURES",
+    "MAX_STEPS_EXCEEDED",
+}
+
+
 class ImportErrorCode(StrEnum):
     """导入阶段错误码（DEVELOPMENT_SPEC 第 9.4 节）。
 

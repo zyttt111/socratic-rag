@@ -25,7 +25,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
-from app.domain.enums import StudyMode
+from app.domain.enums import TOOL_ERROR_CODES, StudyMode
 from app.domain.harness import (
     FindConceptMentionsArgs,
     ReadNeighborsArgs,
@@ -63,29 +63,7 @@ RETRYABLE_CODES: frozenset[str] = frozenset(
         "TIMEOUT",
     }
 )
-KNOWN_ERROR_CODES: frozenset[str] = frozenset(
-    {
-        "INVALID_ARGUMENTS",
-        "CONTEXT_REQUIRED",
-        "DOCUMENT_NOT_FOUND",
-        "BLOCK_NOT_FOUND",
-        "SECTION_NOT_FOUND",
-        "DOCUMENT_NOT_READY",
-        "SPAN_NOT_FOUND",
-        "SPAN_INTEGRITY_ERROR",
-        "NO_EVIDENCE",
-        "INDEX_NOT_READY",
-        "DOCUMENT_DELETING",
-        "POSITION_STALE",
-        "AUTHOR_NOT_IN_LIBRARY",
-        "COVER_NOT_FOUND",
-        "PROVIDER_UNAVAILABLE",
-        "TIMEOUT",
-        "CANCELLED",
-        "PERMISSION_DENIED",
-        "INTERNAL_ERROR",
-    }
-)
+KNOWN_ERROR_CODES: frozenset[str] = TOOL_ERROR_CODES
 
 EventSink = Callable[[str, dict[str, Any]], Any]
 
@@ -102,6 +80,7 @@ class ToolContext:
     session_id: str | None = None
     settings: Settings | None = None
     cancel_token: CancellationToken | None = None
+    step: int | None = None  # M10 Loop 的当前轮次，仅供事件与日志定位
 
     @property
     def effective_settings(self) -> Settings:
@@ -358,17 +337,17 @@ class ToolRuntime:
             result = self._error(
                 ToolError(code="INVALID_ARGUMENTS", message=f"未知工具：{name}", details={"tool": name})
             )
-            self._emit_finished(name, result, 0)
+            self._emit_finished(name, result, 0, context)
             return result
         if allowed_tools is not None and name not in allowed_tools:
             result = self._error(
                 ToolError(code="PERMISSION_DENIED", message="当前 Run 不允许调用该工具。", details={"tool": name})
             )
-            self._emit_finished(name, result, 0)
+            self._emit_finished(name, result, 0, context)
             return result
         if token is not None and token.cancelled:
             result = self._error(ToolError(code="CANCELLED", message="用户已取消。"))
-            self._emit_finished(name, result, 0)
+            self._emit_finished(name, result, 0, context)
             return result
 
         try:
@@ -377,10 +356,14 @@ class ToolRuntime:
             result = self._error(
                 ToolError(code="INVALID_ARGUMENTS", message="工具参数不合法。", details=_validation_details(exc))
             )
-            self._emit_finished(name, result, 0)
+            self._emit_finished(name, result, 0, context)
             return result
 
-        self._emit("tool.started", {"name": name, "argument_keys": sorted(arguments or {})})
+        self._emit("tool.started", {
+            "name": name,
+            "argument_keys": sorted(arguments or {}),
+            **({"step": context.step} if context.step is not None else {}),
+        })
         started_wait = self._submit_start(spec, args, context)
         timeout = self.timeout_seconds or self.effective_settings.tool_timeout_seconds
 
@@ -389,7 +372,7 @@ class ToolRuntime:
             started_wait.future.add_done_callback(self._late_callback(name, "started"))
             result = self._error(ToolError(code="TIMEOUT", message="工具等待执行超时。", retryable=True, details={"stage": "started"}))
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
-            self._emit_finished(name, result, elapsed_ms)
+            self._emit_finished(name, result, elapsed_ms, context)
             return result
 
         # 阶段 2：等待执行完成；超时后不取消线程，只放弃回填。
@@ -408,19 +391,19 @@ class ToolRuntime:
                             ToolError(code="TIMEOUT", message="工具执行超时。", retryable=True, details={"stage": "executed"})
                         )
                         elapsed_ms = int((time.monotonic() - started_at) * 1000)
-                        self._emit_finished(name, result, elapsed_ms)
+                        self._emit_finished(name, result, elapsed_ms, context)
                         return result
         except _WorkerError as exc:
             result = self._error(self._map_exception(exc))
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
-            self._emit_finished(name, result, elapsed_ms)
+            self._emit_finished(name, result, elapsed_ms, context)
             return result
 
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
         if token is not None and token.cancelled:
             # 完成但已取消：不回填模型；幂等写库不回滚。
             result = self._error(ToolError(code="CANCELLED", message="用户已取消。"))
-            self._emit_finished(name, result, elapsed_ms)
+            self._emit_finished(name, result, elapsed_ms, context)
             return result
 
         if data is None:
@@ -440,7 +423,7 @@ class ToolRuntime:
                 )
             else:
                 result = ToolResult(ok=True, data=data)
-        self._emit_finished(name, result, elapsed_ms)
+        self._emit_finished(name, result, elapsed_ms, context)
         return result
 
     # -------------------------------------------------------------- helpers
@@ -514,8 +497,12 @@ class ToolRuntime:
         except Exception:  # noqa: BLE001 - 事件失败不影响工具执行
             logger.exception("工具事件写入失败")
 
-    def _emit_finished(self, name: str, result: ToolResult, elapsed_ms: int) -> None:
+    def _emit_finished(
+        self, name: str, result: ToolResult, elapsed_ms: int, context: ToolContext
+    ) -> None:
         payload: dict[str, Any] = {"name": name, "ok": result.ok, "elapsed_ms": elapsed_ms}
+        if context.step is not None:
+            payload["step"] = context.step
         if result.error is not None:
             payload["code"] = result.error.code
             payload["retryable"] = result.error.retryable

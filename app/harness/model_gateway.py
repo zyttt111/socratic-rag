@@ -104,7 +104,15 @@ def _to_response(message: Any, *, role: str) -> ModelResponse:
 
 
 def _messages_for_lc(request: ModelRequest, *, provider: str) -> list[dict[str, Any]]:
-    """统一消息格式转 LangChain dict；只做角色与内容形状校验，不做语义改写。"""
+    """统一消息格式转 LangChain dict；只做角色与内容形状校验，不做语义改写。
+
+    spec 9.2（v1.6）历史回放形状：
+    - assistant 轮可携带 `tool_calls: [{"id","name","arguments"}]`；
+    - tool 轮必须带 `tool_call_id`（与前置 assistant 轮的 id 对应）。
+
+    LangChain 的 dict 转换只认 OpenAI 风格 `tool_calls[].function.{name,arguments}` 或
+    `{name,args,id}`；这里把项目中性形状映射为 LangChain 形状。厂商字段仍不出 Adapter。
+    """
     messages: list[dict[str, Any]] = []
     for raw in request.messages:
         role = raw.get("role")
@@ -112,8 +120,28 @@ def _messages_for_lc(request: ModelRequest, *, provider: str) -> list[dict[str, 
             raise GatewayError("INVALID_ARGUMENTS", f"不支持的消息角色：{role}")
         if role == "tool" and "tool_call_id" not in raw:
             raise GatewayError("INVALID_ARGUMENTS", "tool 消息缺少 tool_call_id。")
-        messages.append({key: value for key, value in raw.items() if value is not None})
+        converted = {key: value for key, value in raw.items() if value is not None}
+        if role == "assistant" and converted.get("tool_calls"):
+            converted["tool_calls"] = _tool_calls_for_lc(converted["tool_calls"])
+        messages.append(converted)
     return messages
+
+
+def _tool_calls_for_lc(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """中性 `{id,name,arguments}` → LangChain `{id,name,args}`；非法形状显式失败。"""
+    mapped: list[dict[str, Any]] = []
+    for call in tool_calls:
+        call_id = call.get("id")
+        name = call.get("name")
+        arguments = call.get("arguments", {})
+        if not isinstance(call_id, str) or not call_id:
+            raise GatewayError("INVALID_ARGUMENTS", "assistant tool_call 缺少非空 id。")
+        if not isinstance(name, str) or not name:
+            raise GatewayError("INVALID_ARGUMENTS", "assistant tool_call 缺少工具名。")
+        if not isinstance(arguments, dict):
+            raise GatewayError("INVALID_ARGUMENTS", "assistant tool_call arguments 必须是对象。")
+        mapped.append({"id": call_id, "name": name, "args": arguments})
+    return mapped
 
 
 @dataclass

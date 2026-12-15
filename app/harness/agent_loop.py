@@ -1,0 +1,378 @@
+"""最小 Agent Loop（DEVELOPMENT_SPEC 9.5–9.8，v1.6）。
+
+只负责“模型请求 → 执行工具 → Observation 回填 → 再请求”：
+
+- 有限步数（`AGENT_MAX_STEPS`）与连续失败熔断（`AGENT_MAX_TOOL_FAILURES`）；
+- 每种检索策略每次 Run 最多失败一次（9.6），不无限换词；
+- 取消是协作式的：模型调用前后、每个工具调用前后都检查 `CancellationToken`；
+- 证据仍由 M8/M9 决定（坐标、哈希、Span 物化），本模块不复制任何校验；
+- 只发 `model.started` / `model.completed`；`tool.*` 由 ToolRuntime 发出，
+  Run 生命周期事件（`run.started` 与终态）由 M11 负责（D35 的分层延续）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, replace
+from typing import Any
+
+from app.agent.prompts import render_prompt
+from app.config import Settings, get_settings
+from app.domain.enums import TOOL_ERROR_CODES
+from app.domain.harness import AgentLoopRequest, AgentLoopResult, ModelRequest
+from app.harness.cancellation import CancellationToken
+from app.harness.events import EventEmitter
+from app.harness.model_gateway import GatewayError, ModelGateway
+from app.harness.tool_runtime import RETRYABLE_CODES, ToolContext, ToolRuntime
+from app.logging import reset_run_id, set_run_id
+
+logger = logging.getLogger("app.harness.agent_loop")
+
+# 每种检索策略在一次 Run 内最多失败一次（spec 9.6）。
+RETRIEVAL_STRATEGIES: dict[str, str] = {
+    "search_exact": "exact",
+    "search_semantic": "semantic",
+}
+
+# 不可重试错误：按 9.4 表推导——除可重试码与 CANCELLED 外，出现即停止。
+STOP_ON_FAILURE: frozenset[str] = frozenset(
+    TOOL_ERROR_CODES - RETRYABLE_CODES - {"CANCELLED"}
+)
+
+# 这些失败转 needs_user_input，而不是 failed（9.6 停止条件表）。
+NEEDS_USER_INPUT: frozenset[str] = frozenset({"CONTEXT_REQUIRED", "NO_EVIDENCE"})
+
+# 只读 Span 工具；用于收集 EvidencePacket 候选。
+EVIDENCE_TOOLS: frozenset[str] = frozenset({"read_span"})
+
+
+@dataclass(frozen=True)
+class _BatchOutcome:
+    """一批工具调用的结果汇总。"""
+
+    stop: AgentLoopResult | None = None
+    consecutive_failures: int = 0
+    evidence_span_ids: tuple[str, ...] = ()
+
+
+def build_initial_messages(request: AgentLoopRequest) -> list[dict[str, Any]]:
+    """构造初始消息：locate system prompt + 用户问题（占位符不得硬编码）。"""
+    context = _context_block(request)
+    history = _history_block(request.history)
+    system = render_prompt("locate_system")
+    user = render_prompt("locate_user", question=request.question, context=context, history=history)
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    messages.extend(_history_messages(request.history))
+    messages.append({"role": "user", "content": user})
+    return messages
+
+
+def _context_block(request: AgentLoopRequest) -> str:
+    """给模型的最小确定性上下文；不发送笔记、文件名或路径（spec 16.5）。"""
+    if request.anchor is None:
+        return "范围：书库（会话模式，无当前段落）。"
+    return (
+        f"当前文档：{request.anchor.document_id}\n"
+        f"当前章节：{request.anchor.section_id}\n"
+        f"当前段落：{request.anchor.block_id}\n"
+        f"检索范围 document_ids：{request.scope.document_ids or [request.anchor.document_id]}"
+    )
+
+
+def _history_block(history: list[dict[str, Any]]) -> str:
+    if not history:
+        return "（无）"
+    lines: list[str] = []
+    for entry in history[-6:]:
+        role = entry.get("role", "user")
+        content = str(entry.get("content", ""))
+        if len(content) > 500:
+            content = content[:500] + "…"
+        lines.append(f"{role}: {content}")
+    return "\n".join(lines)
+
+
+def _history_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    allowed_roles = {"user", "assistant"}
+    return [
+        {"role": item["role"], "content": str(item.get("content", ""))}
+        for item in history[-6:]
+        if item.get("role") in allowed_roles and item.get("content")
+    ]
+
+
+def _assistant_turn(response: Any, calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """把 `ModelResponse` 压成可回放的 assistant 轮（9.2 统一形状）。"""
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": str(response.assistant_message.get("content", "")),
+        "tool_calls": [
+            {"id": call["id"], "name": call["name"], "arguments": call["arguments"]}
+            for call in calls
+        ],
+    }
+    return message
+
+
+def _normalize_tool_calls(response: Any, step: int) -> list[dict[str, Any]]:
+    """补齐缺失 ID：空 id 无法构造合法 tool 轮，用确定性替代（spec 9.2）。"""
+    calls = [dict(call) for call in response.tool_calls]
+    seen: set[str] = set()
+    for index, call in enumerate(calls):
+        call_id = str(call.get("id") or "")
+        if not call_id or call_id in seen:
+            call_id = f"call_{step}_{index}"
+        seen.add(call_id)
+        call["id"] = call_id
+    return calls
+
+
+def _tool_turn(call: dict[str, Any], result: Any) -> dict[str, Any]:
+    content = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
+    return {
+        "role": "tool",
+        "tool_call_id": call["id"],
+        "name": call["name"],
+        "content": content,
+    }
+
+
+def _usage_add(
+    total: dict[str, int | float], usage: dict[str, int | float]
+) -> dict[str, int | float]:
+    merged = dict(total)
+    for key, value in usage.items():
+        merged[key] = merged.get(key, 0) + value
+    return merged
+
+
+def _failed(
+    error_code: str,
+    *,
+    steps: int,
+    usage: dict[str, int | float],
+    details: dict | None = None,
+    evidence: list[str] | None = None,
+) -> AgentLoopResult:
+    return AgentLoopResult(
+        status="failed",
+        error_code=error_code,
+        error_details=details or {},
+        steps=steps,
+        usage=usage,
+        evidence_span_ids=list(evidence or []),
+    )
+
+
+def _cancelled(
+    *, steps: int, usage: dict[str, int | float], evidence: list[str] | None = None
+) -> AgentLoopResult:
+    return AgentLoopResult(
+        status="cancelled", steps=steps, usage=usage, evidence_span_ids=list(evidence or [])
+    )
+
+
+def _stop_for(code: str, *, steps: int, usage: dict[str, int | float], tool: str) -> AgentLoopResult:
+    if code in NEEDS_USER_INPUT:
+        return AgentLoopResult(
+            status="needs_user_input",
+            error_code=code,
+            error_details={"tool": tool},
+            steps=steps,
+            usage=usage,
+        )
+    return _failed(code, steps=steps, usage=usage, details={"tool": tool})
+
+
+class AgentLoop:
+    """最小 Agent Loop（spec 9.5）。
+
+    `model` 与 `tools` 均由调用方注入；Loop 不创建数据库 Session、不推进 Run 状态。
+    `emitter` 仅用于 `model.started` / `model.completed`；工具事件经 ToolRuntime 的 sink。
+    """
+
+    def __init__(
+        self,
+        *,
+        model: ModelGateway,
+        tools: ToolRuntime,
+        emitter: EventEmitter | None = None,
+        settings: Settings | None = None,
+        run_id: str | None = None,
+        session_id: str | None = None,
+        cancel_token: CancellationToken | None = None,
+    ) -> None:
+        self.model = model
+        self.tools = tools
+        self.emitter = emitter
+        self.settings = settings or get_settings()
+        self.run_id = run_id
+        self.session_id = session_id
+        self.cancel_token = cancel_token or CancellationToken()
+
+    async def run(self, request: AgentLoopRequest) -> AgentLoopResult:
+        """执行一次 Run；所有异常在边界处转成 `AgentLoopResult`。"""
+        token = set_run_id(self.run_id) if self.run_id else None
+        try:
+            return await self._run(request)
+        finally:
+            if token is not None:
+                reset_run_id(token)
+
+    async def _run(self, request: AgentLoopRequest) -> AgentLoopResult:
+        messages = build_initial_messages(request)
+        consecutive_failures = 0
+        exhausted_strategies: set[str] = set()
+        evidence_span_ids: list[str] = []
+        usage: dict[str, int | float] = {}
+        steps = 0
+
+        tool_context = ToolContext(
+            run_id=self.run_id,
+            session_id=self.session_id or request.session_id,
+            settings=self.settings,
+            cancel_token=self.cancel_token,
+        )
+
+        for step in range(self.settings.agent_max_steps):
+            if self.cancel_token.cancelled:
+                return _cancelled(steps=steps, usage=usage, evidence=evidence_span_ids)
+
+            self._emit("model.started", {"step": step})
+            try:
+                response = await self.model.complete(
+                    ModelRequest(messages=messages, tools=self.tools.schemas())
+                )
+            except GatewayError as exc:
+                return _failed(exc.code, steps=steps, usage=usage, evidence=evidence_span_ids)
+            self._emit(
+                "model.completed",
+                {"step": step, "usage": response.usage, "finish_reason": response.finish_reason},
+            )
+            usage = _usage_add(usage, response.usage)
+            steps = step + 1
+
+            if self.cancel_token.cancelled:
+                return _cancelled(steps=steps, usage=usage, evidence=evidence_span_ids)
+
+            if not response.tool_calls:
+                return AgentLoopResult(
+                    status="draft",
+                    message=dict(response.assistant_message),
+                    evidence_span_ids=evidence_span_ids,
+                    steps=steps,
+                    usage=usage,
+                )
+
+            calls = _normalize_tool_calls(response, step)
+            messages.append(_assistant_turn(response, calls))
+
+            outcome = await self._run_calls(
+                calls,
+                messages,
+                exhausted_strategies,
+                tool_context,
+                consecutive_failures,
+                evidence_span_ids,
+                steps,
+                usage,
+            )
+            consecutive_failures = outcome.consecutive_failures
+            evidence_span_ids.extend(
+                span for span in outcome.evidence_span_ids if span not in evidence_span_ids
+            )
+            if outcome.stop is not None:
+                return outcome.stop
+
+            if consecutive_failures >= self.settings.agent_max_tool_failures:
+                return _failed(
+                    "TOO_MANY_TOOL_FAILURES",
+                    steps=steps,
+                    usage=usage,
+                    evidence=evidence_span_ids,
+                )
+
+        return _failed(
+            "MAX_STEPS_EXCEEDED", steps=steps, usage=usage, evidence=evidence_span_ids
+        )
+
+    async def _run_calls(
+        self,
+        calls: list[dict[str, Any]],
+        messages: list[dict[str, Any]],
+        exhausted_strategies: set[str],
+        tool_context: ToolContext,
+        consecutive_failures: int,
+        evidence_span_ids: list[str],
+        steps: int,
+        usage: dict[str, int | float],
+    ) -> _BatchOutcome:
+        """串行执行一批工具调用；返回停止结果、累计失败数与新证据。"""
+        new_evidence: list[str] = []
+        for call in calls:
+            if self.cancel_token.cancelled:
+                return _BatchOutcome(
+                    stop=_cancelled(steps=steps, usage=usage, evidence=evidence_span_ids),
+                    evidence_span_ids=tuple(new_evidence),
+                )
+
+            name = call["name"]
+            strategy = RETRIEVAL_STRATEGIES.get(name)
+            if strategy is not None and strategy in exhausted_strategies:
+                return _BatchOutcome(
+                    stop=_stop_for("NO_EVIDENCE", steps=steps, usage=usage, tool=name),
+                    evidence_span_ids=tuple(new_evidence),
+                )
+
+            result = await self.tools.execute(
+                name,
+                call.get("arguments"),
+                context=replace(tool_context, step=steps - 1),
+                cancel_token=self.cancel_token,
+            )
+            messages.append(_tool_turn(call, result))
+
+            if result.ok:
+                consecutive_failures = 0
+                if name in EVIDENCE_TOOLS and isinstance(result.data, dict):
+                    span_id = result.data.get("span_id")
+                    if isinstance(span_id, str) and span_id not in new_evidence:
+                        new_evidence.append(span_id)
+                continue
+
+            code = result.error.code
+            if strategy is not None:
+                exhausted_strategies.add(strategy)
+            if code == "CANCELLED":
+                return _BatchOutcome(
+                    stop=_cancelled(steps=steps, usage=usage, evidence=evidence_span_ids),
+                    evidence_span_ids=tuple(new_evidence),
+                )
+            if code in STOP_ON_FAILURE:
+                return _BatchOutcome(
+                    stop=_stop_for(code, steps=steps, usage=usage, tool=name),
+                    evidence_span_ids=tuple(new_evidence),
+                )
+            consecutive_failures += 1
+
+        return _BatchOutcome(
+            consecutive_failures=consecutive_failures, evidence_span_ids=tuple(new_evidence)
+        )
+
+    def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.emitter is None:
+            return
+        try:
+            self.emitter.emit(event_type, payload)
+        except Exception:  # noqa: BLE001 - 事件失败不影响 Loop
+            logger.exception("Loop 事件写入失败：%s", event_type)
+
+
+__all__ = [
+    "AgentLoop",
+    "NEEDS_USER_INPUT",
+    "RETRIEVAL_STRATEGIES",
+    "STOP_ON_FAILURE",
+    "build_initial_messages",
+]
