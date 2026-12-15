@@ -1,107 +1,259 @@
 # philosophy-reader
 
-> 本地优先的哲学原著精读 Agent：**陪读，不替读**。
+> 本地优先的哲学原著精读助手：**陪读，不替读**。
 >
-> Canonical Book Store + 证据约束 Agent Loop + 经验证的学习记忆。开发基线见 [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md)。
+> 在本地书库里按章节、段落、文本坐标检索原文，用受控工具为模型提供证据；任何直接引文都由后端按坐标切片生成，而不是由模型自由撰写。
 
-![status](https://img.shields.io/badge/status-Gate%20B%20in%20progress-orange)
+[![CI](https://github.com/zyttt111/socratic-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/zyttt111/socratic-rag/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/)
+[![Node 22+](https://img.shields.io/badge/node-22+-green.svg)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-## 这个项目解决什么
+## 目录
 
-通用 AI 陪读哲学原著时有四类硬伤：编造"风格很像原文"的句子、不知道你读到哪一版哪一段、把原文/译者注/AI 解释混在一起、错误回答被写进长期记忆。本项目用程序而不是 Prompt 保证：
+- [为什么做这个项目](#为什么做这个项目)
+- [功能状态](#功能状态)
+- [架构](#架构)
+- [快速开始](#快速开始)
+- [配置](#配置)
+- [API 概览](#api-概览)
+- [测试与 CI](#测试与-ci)
+- [仓库结构](#仓库结构)
+- [关键设计](#关键设计)
+- [隐私与安全](#隐私与安全)
+- [限制与路线图](#限制与路线图)
+- [参与贡献](#参与贡献)
+- [许可](#许可)
 
-- **直接引文只能来自书库文本坐标**。模型只返回 `span_id`，后端按 `Block[start:end]` 截取并校验 `sha256`，校验失败即拒答。
-- **定位到书 → 版本 → 章节 → 段落**。答案里的每条引文都能点击跳回并高亮原文。
-- **三种教学模式**：`locate`（概念在哪里定义）、`close_read`（连续句读前后文）、`socratic`（分级提示先问后答）。
-- **记忆需确认**。AI 只能提交提案，用户批准后才进入召回；可撤销、可导出，AI 摘要与你的复述始终分开。
+## 为什么做这个项目
 
-明确不做：PDF/OCR、Multi-Agent 辩论、MCP、多用户、云端同步、页码推断（见 spec 3.3）。
+通用大模型在精读哲学原著时有几个结构性问题：
 
-## 当前进度
+- 会写出"风格很像原文"的句子，但无法回到某一版、某一页、某一段；
+- 分不清作者原文、译者说明、研究者解释与 AI 自身的解释；
+- 上下文是检索片段拼起来的，跨段落、跨章节的连续阅读被切碎；
+- 错误的回答一旦被当作"学习笔记"沉淀下来，很难纠正。
 
-| 阶段 | 状态 |
-|---|---|
-| Day 0 骨架：配置 / 错误信封 / 健康检查 / 首个迁移 / 前端选区模块 | 已完成 |
-| M0 工程基线：ruff 清零、结构化日志与密钥脱敏、两本 Fixture、一键检查与 CI | 已完成 |
-| M1 EPUB 结构解析：SHA-256、ZIP 安全、OPF/Spine/Nav/NCX、目录树与阅读顺序分离、Block 候选 | 已完成，64 后端测试 + 6 前端测试通过 |
-| Gate A 第 1 周：Import Job、TOC/Block API、阅读器（M2–M5） | 已完成，验收记录见 `docs/M5_GATE_A_STATUS.md`；`gate-a` 标签延后到 Gate B 完成时一并处理 |
-| Gate B 第 2 周：FTS5 + 向量 + 工具契约 + Agent Loop + SSE | 进行中：M6 精确检索、M7 向量/Hybrid、M8 上下文/EvidencePacket、M9 模型网关/工具运行时/事件、M10 最小 Agent Loop 已完成（记录见 `docs/M6_EXACT_SEARCH_DESIGN.md`、`docs/M7_VECTOR_HYBRID_DESIGN.md`、`docs/M8_CONTEXT_EVIDENCE_DESIGN.md`、`docs/M9_MODEL_TOOL_RUNTIME_DESIGN.md`、`docs/M10_AGENT_LOOP_DESIGN.md`）；M11 Study API/SSE 未开始 |
-| Gate C 第 3 周：LangGraph 学习闭环、三种教学模式、记忆确认、MOBI | 未开始 |
-| Gate D 第 4 周：黄金问题集、基线对比、安全回归、演示 | 未开始 |
+本项目用**程序**而不是 Prompt 去约束这些问题：
 
-评估报告在 `docs/eval_reports/`；**未实际运行的一律标 `not_run`，不填预期数字。**
+1. **引文只能来自文本坐标。** 书库中的正文被拆分为 Block，任何引文都是一个 `Span`：`block_id + start/end` 加 `sha256` 哈希。模型只返回 `span_id`，`exact_text` 由后端按坐标切片；坐标或哈希不一致立即拒绝返回引文。
+2. **定位到 Work → Edition → Document → Section → Block。** 每条证据都可以回溯到具体版本与章节。
+3. **证据只通过受控工具进入模型。** 检索、邻段、Span 读取都是只读工具，参数经 Pydantic 校验，超时、取消、返回体大小均有上限；工具不向模型暴露文件路径、数据库连接或密钥。
+4. **失败显式可见。** 无证据、索引未就绪、Span 完整性错误都返回结构化错误码，而不是让模型"换个说法再试"。
+
+完整的契约与数据不变量见 [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md)。
+
+## 功能状态
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| EPUB 导入（EPUB2 / EPUB3） | 可用 | OPF / Spine / Nav / NCX 解析，目录树与阅读顺序分离，ZIP 安全校验，解析质量报告 |
+| 书库与阅读器 | 可用 | 封面书架、目录树、正文按章节渲染、刷新恢复阅读位置 |
+| 笔记 | 可用 | 单 Block 选区、锚点校验、Markdown 编辑、来源删除后标记 `source_stale` |
+| 精确检索 | 可用（后端） | SQLite FTS5 + CJK 2-gram 影子列，支持 ≥2 字中文查询；`exact_text` 来自原文切片 |
+| 语义 / 混合检索 | 可用（后端，需配置） | OpenAI 兼容 Embedding；RRF 合并；Embedding 不可用时降级为精确检索并如实标注 |
+| 上下文工具与证据包 | 可用（后端） | `resolve_reading_context`、`read_span`、`read_neighbors`、`find_concept_mentions`、EvidencePacket |
+| 模型网关与工具运行时 | 可用（后端） | OpenAI 兼容 / Anthropic Adapter；参数校验、超时、取消、事件记录 |
+| 最小 Agent Loop | 可用（后端，`locate` 切片） | 有限步数、串行工具调用、Observation 回填、连续失败熔断、协作式取消 |
+| 会话 API / SSE / 前端会话面板 | 开发中 | 后端 Agent Loop 已就绪，HTTP 与流式界面尚未接通 |
+| 结构化回答校验与引文渲染 | 计划 | 当前模型草稿明确标记为未经校验 |
+| 教学模式（`close_read` / `socratic`） | 计划 | 当前仅有 `locate` 的 system prompt |
+| 记忆提案 / 批准 / 召回 | 计划（表结构已预留） | 设计为"提案 → 用户确认 → 可撤销"，尚未实现 API |
+| MOBI 转换 | 计划（需 Calibre） | 目前仅做格式嗅探，不实现转换 |
+| 评测黄金集 | 计划 | `evals/` 目录已预留 |
+
+> 未实际运行或未实现的能力不会在 README 或评估报告中被标为已完成。
+
+## 架构
+
+```text
+┌────────────────────────────┐
+│ Browser (React + Vite)     │  书库 / 阅读器 / 笔记面板
+└──────────────┬─────────────┘
+               │ /api/v1
+┌──────────────▼─────────────┐
+│ FastAPI                    │  统一错误信封、request_id、OpenAPI
+│ app/api/                   │
+└──────┬──────────────┬──────┘
+       │              │
+┌──────▼───────┐  ┌───▼─────────────────────────────┐
+│ services/    │  │ harness/                        │
+│ 导入、检索    │  │ ModelGateway → ToolRuntime      │
+│ 证据、笔记    │  │        └── AgentLoop            │
+└──────┬───────┘  └───┬─────────────────────────────┘
+       │              │ 只读工具调用
+┌──────▼──────────────▼──────┐      ┌──────────────────────┐
+│ SQLAlchemy + SQLite        │      │ LLM Provider（可选）  │
+│ + FTS5 虚表 + 向量索引      │      │ OpenAI 兼容 / Anthropic│
+└────────────────────────────┘      └──────────────────────┘
+```
+
+领域模型：
+
+```text
+Work ── Edition ── Document ── Section ── Block ── Span
+                     │
+                     └─ 文件 SHA-256 去重；Block 保留 parser_version 与来源位置
+```
+
+- `Block` 是正文的最小持久化单位，带规范化文本哈希与阅读顺序；
+- `Span` 是引文的最小单位，主键由 `(block_id, start, end, source_role)` 确定性派生；
+- 向量索引与 FTS 索引均可删除重建；Block 与 Span 的坐标必须稳定。
 
 ## 快速开始
 
+环境要求：Python 3.12+、[uv](https://docs.astral.sh/uv/)、Node 22+（仅前端）。
+
 ```bash
-cp .env.example .env            # 配置 MODEL_* 后才有 LLM 能力；密钥不会写入日志
+git clone https://github.com/zyttt111/socratic-rag.git
+cd socratic-rag
+
+cp .env.example .env            # 可选：配置模型后才有 LLM 能力
 uv sync --extra dev
 uv run alembic upgrade head
-uv run python scripts/dev.py    # http://127.0.0.1:8000  → /docs 看 API
+uv run python scripts/dev.py    # http://127.0.0.1:8000 ，API 文档在 /docs
 ```
 
-前端开发模式：
+前端开发模式（另开终端）：
 
 ```bash
 cd frontend
-npm install
-npm run dev        # http://localhost:5173，/api 代理到 8000
+npm ci
+npm run dev                     # http://localhost:5173，/api 代理到 8000
 ```
 
-本地演示模式：先 `npm run build`，FastAPI 会直接托管 `frontend/dist`。
+本地演示模式：`cd frontend && npm run build`，之后 FastAPI 直接托管 `frontend/dist`。
 
-> 未配置模型或 Calibre 时，应用照常启动，只降级对应能力；`/api/v1/capabilities` 会如实报告。
+能力降级说明：
 
-## 检查与 CI
+- 未配置 `MODEL_*`：阅读、笔记、检索照常可用，仅 Agent 能力不可用；
+- 未配置 `EMBEDDING_*`：仅丧失语义召回，混合检索降级为精确检索；
+- `/api/v1/capabilities` 如实报告当前可用能力，不谎报。
+
+## 配置
+
+全部配置通过环境变量或 `.env` 读取，示例见 [.env.example](.env.example)。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `APP_HOST` / `APP_PORT` | `127.0.0.1` / `8000` | 默认只监听本机 |
+| `APP_DATA_DIR` | `./data` | 书库、索引、日志与数据库目录（Git 忽略） |
+| `MODEL_PROVIDER` | 空 | `openai`（OpenAI 兼容协议）或 `anthropic` |
+| `MODEL_NAME` / `MODEL_API_KEY` | 空 | 模型与密钥；密钥不回显、不进日志 |
+| `MODEL_BASE_URL` | 空 | 可指向自托管兼容端点 |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | 空 | 语义检索配置；留空即禁用 |
+| `EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | 可指向 Ollama / vLLM / LM Studio 等 |
+| `EMBEDDING_DIM` | `1536` | 与已有向量 manifest 不一致时要求重建索引 |
+| `AGENT_MAX_STEPS` | `8` | Agent Loop 最大模型轮次 |
+| `AGENT_MAX_TOOL_FAILURES` | `3` | 连续工具失败熔断阈值 |
+| `TOOL_TIMEOUT_SECONDS` | `30` | 单次工具调用的分段超时 |
+| `TOOL_RESULT_MAX_CHARS` | `30000` | 工具返回体上限，超限拒绝回填 |
+
+## API 概览
+
+全部业务端点位于 `/api/v1`，OpenAPI 文档在 `/docs`。
+
+| 分组 | 端点 | 说明 |
+|---|---|---|
+| 健康 | `GET /health`、`GET /capabilities`、`GET /settings` | 迁移状态、能力探测、非敏感配置 |
+| 导入 | `POST /imports`、`GET /imports/{id}`、`POST /imports/{id}/retry`、`DELETE /imports/{id}` | 202 + 状态机 + 取消 |
+| 书库 | `GET /works`、`GET /authors`、`GET /documents`、`GET /documents/{id}` | 按作者聚合、封面、质量报告 |
+| 阅读 | `GET /documents/{id}/toc`、`GET /documents/{id}/sections/{sid}/blocks`、`GET /blocks/{id}` | keyset 分页，返回原文坐标 |
+| 位置 | `PUT/GET /documents/{id}/position` | 跨刷新恢复 |
+| 笔记 | `GET/POST /notes`、`GET/PATCH/DELETE /notes/{id}` | 锚点校验；默认归档而非物理删除 |
+| 检索 | `POST /search/exact`、`/search/semantic`、`/search/hybrid` | 精确 / 语义 / RRF 混合 |
+| 上下文与证据 | `POST /context/resolve`、`POST /context/concept-mentions`、`GET /blocks/{id}/neighbors`、`POST /spans`、`POST /evidence/packet` | 上下文工具与其 REST 形态 |
+| 索引 | `POST /documents/{id}/reindex` | 重建精确与语义索引 |
+
+错误响应统一为：
+
+```json
+{"error": {"code": "SPAN_INTEGRITY_ERROR", "message": "...", "request_id": "req_...", "details": {}}}
+```
+
+错误码来自 [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md) 9.4 节，不返回堆栈。
+
+## 测试与 CI
+
+一条命令覆盖后端 lint + 测试与前端测试 + 构建：
 
 ```bash
-uv run python scripts/check.py            # ruff + pytest + 前端 test + build
-uv run python scripts/check.py --backend  # 只跑后端（前端依赖未安装时使用）
-
-# 只解析 EPUB 并打印结构摘要 / 质量报告，不写数据库
-uv run python scripts/import_book.py tests/fixtures/plato_republic_jowett_excerpt.epub --dry-run
+uv run python scripts/check.py            # 全部
+uv run python scripts/check.py --backend  # 仅 ruff + pytest
+uv run python scripts/check.py --frontend # 仅 npm test + build
 ```
 
-CI 在 `.github/workflows/ci.yml` 中执行同一命令，口径与本地一致。
-结构化日志写入 `data/logs/app.jsonl`（JSONL，带 `request_id`/`run_id`），密钥在落盘前脱敏。
-Gate A 的两本测试 EPUB 位于 `tests/fixtures/`，来源与许可见该目录 `README.md`。
+单独运行：
 
-## 技术栈
+```bash
+uv run pytest -q          # 288 passed（全部离线，不依赖真实模型）
+uv run ruff check .
+cd frontend && npm test   # 96 passed
+```
 
-| 层 | 选型 | 理由 |
-|---|---|---|
-| 后端 | FastAPI + Pydantic v2 | 类型化 API 与 LLM 结构化输出共用校验 |
-| 存储 | SQLite + SQLAlchemy 2.x + Alembic | 单用户、零运维；迁移显式可审计 |
-| 精确检索 | SQLite FTS5（CJK 2-gram 影子列 + `unicode61`） | 实测 jieba 粒度不一致会漏召回；2-gram 98/98 命中（spec A.1、A.6） |
-| 向量检索 | 可替换的 `VectorIndex` Protocol（默认 numpy 暴力检索） | 万级 Block 足够；sqlite-vec 作为可选后端 |
-| 书籍解析 | EbookLib + lxml；MOBI 走 Calibre `ebook-convert` | 不绕过 DRM，不自研 MOBI 解码 |
-| Agent | 自建 Python Harness + LangGraph 学习图 | Loop 可单测，图只负责编排与证据门禁 |
-| 前端 | React + TypeScript + Vite | 三栏阅读器、DOM 选区偏移、SSE 状态 |
-| 测试 | Pytest + Vitest | 离线可跑，不依赖真实模型 |
+CI 位于 [.github/workflows/ci.yml](.github/workflows/ci.yml)，执行与本地相同的单命令。
+
+测试用书：`tests/fixtures/` 内含两本公共领域 EPUB（柏拉图《理想国》Jowett 英译节选、庄子《内篇》节选），来源、许可与结构特征见 [tests/fixtures/README.md](tests/fixtures/README.md)。夹具由脚本生成，重复生成字节一致。
 
 ## 仓库结构
 
 ```text
-app/            API、领域契约、持久化、导入、检索、Harness、LangGraph、服务
-frontend/       React 阅读学习界面
-evals/          黄金问题集与 Direct LLM / Naive RAG / Full System 基线
-migrations/     Alembic 迁移（初始版本 0001）
-scripts/        dev.py / import_book.py / export_data.py
-tests/          unit / integration / fixtures / golden
-data/           运行时数据（Git 忽略）：originals converted indexes logs app.db
+app/
+  api/           FastAPI 路由与响应组装
+  domain/        枚举、Pydantic 契约、Span 坐标校验
+  repository/    SQLAlchemy 模型与查询；精确索引维护
+  importers/     EPUB 解析、质量报告
+  retrieval/     FTS 查询编译、Embedding、向量索引、上下文工具
+  services/      导入、检索编排、证据、笔记、删除
+  harness/       ModelGateway、ToolRuntime、事件、AgentLoop
+  agent/         Prompt 与后续 Workflow 编排
+frontend/        React + TypeScript + Vite 阅读学习界面
+migrations/      Alembic 迁移
+scripts/         dev / check / import_book / reindex 等
+tests/           unit / integration / fixtures
+evals/           评测用例与基线（预留）
 ```
 
-## 数据与隐私
+## 关键设计
 
-- 服务默认只监听 `127.0.0.1`；CORS 只允许本地 Origin。
-- 书籍、会话、记忆、索引全部本地；调用云端模型时只发送完成当前任务所需文本。
-- 密钥只从 `.env` 或环境变量读取，不出现在日志、Trace、导出或 API 响应。
+**Span 完整性与去重。** `spans` 的唯一写入口是 `app/services/evidence.py`：坐标由后端校验，`quote_hash` 现算，ID 由坐标确定性派生，重复物化返回同一行。检索路径本身不写 Span，只有显式读取证据时才物化。
 
-## 旧版本
+**中文精确检索。** 实测 SQLite FTS5 的 `trigram` 分词器无法匹配 2 字中文查询，`unicode61` 又会把连续中文当作整段 token。本项目使用 `unicode61` + **CJK 2-gram 影子列**（索引与查询共用同一分词函数），Span 仍从原始 Block 文本切片。在两本夹具上，2-gram 方案对 98 个不同的 2 字子串全部命中。
 
-上一版"苏格拉底 + 哲学家辩论 + 知识图谱"的 demo 已冻结在 git tag **`v0.1-legacy`**，不再维护。
-旧本地数据（原著 PDF、Qdrant 索引、旧记忆库、YAML 档案）已移到仓库之外的本地归档目录（不在 Git 内），需要对照或迁移时在本地工作区查看。
+**混合检索与降级。** 精确与语义两路结果用 RRF 合并；Embedding 未配置或语义索引未就绪时，响应明确降级为 `mode=exact` 并附带 `degraded_reason`，不会谎称使用了语义召回。
+
+**工具运行时。** 每个工具调用在独立线程与独立数据库 Session 中执行，`started → executed` 两段分别计时；超时后迟到结果被丢弃，但幂等写库保留。`retryable` 由服务端错误表决定，完整性错误与参数错误永远不可重试。
+
+**最小 Agent Loop。** 模型返回工具调用后，Loop 串行执行、回填 Observation、再次请求模型；连续工具失败达到阈值即熔断，每种检索策略在一次 Run 内最多失败一次，用户取消后不再发起模型调用。模型给出的最终文本被标记为未经结构与证据校验的草稿。
+
+## 隐私与安全
+
+- 默认仅监听 `127.0.0.1`，CORS 只允许本地 Origin；
+- 书籍文件、会话、笔记、索引、记忆全部保存在本地 `data/` 目录（Git 忽略）；
+- 调用云端模型或 Embedding 时，只发送完成当前任务所需的文本，不默认发送整本书、文件路径或笔记；
+- 密钥只从环境读取，落盘日志在写入前脱敏（包括异常堆栈）；
+- 原始 HTML 不直接渲染到阅读器，避免书籍内容触发脚本；书内文本一律视为不可信数据。
+
+## 限制与路线图
+
+明确不做：PDF / OCR、Multi-Agent 辩论、MCP 集成、多用户、云端同步、页码推断。没有来源页码时，界面不显示虚构页码。
+
+后续方向：
+
+1. 会话 API 与 SSE，接通前端会话面板（含取消与重连）；
+2. 结构化回答校验与后端引文渲染（`StudyAnswer` / `Claim` 只允许引用本次证据包内的 Span）；
+3. 教学模式 `locate` / `close_read` / `socratic` 与提示级别；
+4. 记忆提案、用户确认、撤销与新会话召回；
+5. 基于 Calibre 的 MOBI 导入；
+6. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）。
+
+## 参与贡献
+
+- 契约变化先改 [DEVELOPMENT_SPEC.md](DEVELOPMENT_SPEC.md)，再改代码；
+- 新增逻辑需附离线测试，测试不得依赖真实模型或真实书籍；
+- 提交前运行 `uv run python scripts/check.py`；
+- 每个变更保持单一主题，便于回滚。
 
 ## 许可
 
-MIT（见 `LICENSE`）。演示用书籍必须是公共领域或授权明确的文本。
+本项目使用 MIT 许可，见 [LICENSE](LICENSE)。演示与测试用书必须是公共领域或授权明确的文本，仓库内的夹具仅含公共领域内容。
