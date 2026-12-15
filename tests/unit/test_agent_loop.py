@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from typing import Any
 
 import pytest
@@ -148,7 +147,7 @@ def test_prompt_files_exist_and_placeholders_are_registered():
     for name in ("locate_system", "locate_user"):
         template = load_prompt(name)
         validate_placeholders(template, name)
-    assert placeholders(load_prompt("locate_user")) == {"question", "context", "history"}
+    assert placeholders(load_prompt("locate_user")) == {"question", "context"}
     assert placeholders(load_prompt("locate_system")) == frozenset()
     assert prompt_path("locate_system").is_file()
 
@@ -380,22 +379,36 @@ def test_cancelled_before_model_call():
 
 
 def test_cancelled_after_tool_completion():
+    """v1.7（D53）：同批中已成功收集的证据在取消结果里保留。
+
+    正在执行、被 ToolRuntime 取消的那次调用不回填（M9 契约），
+    但同批更早成功的 read_span 已物化且应出现在结果中。
+    """
     token = CancellationToken()
-    started = []
 
     def slow(_session, _args, _context):  # noqa: ANN001
-        started.append(True)
-        time.sleep(0.05)
         token.cancel()
-        return {"span_id": "s"}
+        return {}
 
     model = FakeModelGateway(
-        responses=[_response("", [_call("read_span", {"block_id": "b", "start": 0, "end": 4})], finish_reason="tool_calls")]
+        responses=[
+            _response(
+                "",
+                [
+                    _call("read_span", {"block_id": "b", "start": 0, "end": 4}, "call_a"),
+                    _call("slow_tool", {"x": 1}, "call_b"),
+                ],
+                finish_reason="tool_calls",
+            )
+        ]
     )
-    rt = _runtime_with({"read_span": slow}, DEFAULT_SETTINGS)
+    rt = _runtime_with(
+        {"read_span": _fixed({"span_id": "s"}), "slow_tool": slow}, DEFAULT_SETTINGS
+    )
     result = asyncio.run(_loop(model=model, tools=rt, settings=DEFAULT_SETTINGS, token=token).run(_request()))
     rt.close()
     assert result.status == "cancelled"
+    assert result.evidence_span_ids == ["s"]
 
 
 # ---------------------------------------------------------------------------
@@ -498,5 +511,23 @@ def test_initial_messages_include_anchor_and_history():
     assert messages[0]["role"] == "system"
     assert messages[1]["role"] == "user"
     assert "doc_x" in messages[-1]["content"]
-    assert "上一问" in messages[-1]["content"]
-    assert "这段在说什么？" in messages[-1]["content"]
+
+
+def test_history_is_injected_exactly_once():
+    """v1.7（D51）：历史只作为独立消息出现一次，不再重复拼进 user prompt。"""
+    request = AgentLoopRequest(
+        question="继续往下读",
+        mode=StudyMode.LOCATE,
+        scope=BookScope(),
+        history=[
+            {"role": "user", "content": "上一问"},
+            {"role": "assistant", "content": "上一答"},
+        ],
+    )
+    messages = build_initial_messages(request)
+    assert messages[0]["role"] == "system"
+    assert messages[1] == {"role": "user", "content": "上一问"}
+    assert messages[2] == {"role": "assistant", "content": "上一答"}
+    assert messages[3]["role"] == "user"
+    assert "上一问" not in messages[3]["content"]
+    assert "上一答" not in messages[3]["content"]

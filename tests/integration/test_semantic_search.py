@@ -81,6 +81,23 @@ def test_delete_document_removes_vectors(api: TestClient, fake_provider):  # noq
     assert vectors == 0 and meta == 0
 
 
+def test_semantic_api_accepts_single_cjk_query(
+    api: TestClient, fake_provider, monkeypatch  # noqa: ANN001
+):
+    """v1.7（D52）：语义检索接受单字中文，不受 FTS bigram 单字拒绝影响。"""
+    document_id = _import_ready(api, CHINESE)["document_id"]
+    _build_semantic(document_id, fake_provider)
+    monkeypatch.setattr(embeddings, "create_embedding_provider", lambda settings=None: fake_provider)
+    response = api.post(
+        "/api/v1/search/semantic",
+        json={"query": "道", "scope": {"document_ids": [document_id]}},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "semantic"
+    assert body["query"] == "道"
+
+
 def test_semantic_api_returns_whole_block_hits(
     api: TestClient, fake_provider, monkeypatch  # noqa: ANN001
 ):

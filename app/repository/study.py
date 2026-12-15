@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.domain.enums import RUN_ERROR_CODES, RunStatus
 from app.domain.models import BookScope, ReadingAnchor
 from app.importers.base import short_digest
-from app.repository.models import AgentEvent, StudyRun, StudySession
+from app.repository.models import AgentEvent, StudyMessage, StudyRun, StudySession
 from app.services.errors import ServiceError
 
 TERMINAL_STATUSES: frozenset[str] = frozenset(
@@ -92,6 +92,7 @@ def create_run(
     model_name: str | None,
     prompt_version: str | None = None,
     run_id: str | None = None,
+    request_json: dict | None = None,
 ) -> StudyRun:
     if session.get(StudySession, session_id) is None:
         raise ServiceError("INVALID_ARGUMENTS", "会话不存在。", 422, {"session_id": session_id})
@@ -101,6 +102,7 @@ def create_run(
         status=RunStatus.PENDING.value,
         model_name=model_name,
         prompt_version=prompt_version,
+        request_json=request_json,
     )
     session.add(row)
     session.flush()
@@ -155,3 +157,116 @@ def events_for_run(session: Session, run_id: str, after_sequence: int | None = N
     if after_sequence is not None:
         query = query.where(AgentEvent.sequence > after_sequence)
     return list(session.scalars(query.order_by(AgentEvent.sequence)).all())
+
+
+# ---------------------------------------------------------------------------
+# 会话消息（M11，spec 8.7、14.5）
+# ---------------------------------------------------------------------------
+
+
+def append_message(
+    session: Session,
+    *,
+    session_id: str,
+    role: str,
+    content: dict,
+    run_id: str | None = None,
+    anchor: dict | None = None,
+    citations: list | None = None,
+    origin: str = "system",
+    message_id: str | None = None,
+) -> StudyMessage:
+    """追加一条会话消息；消息只追加，ID 由 `(session_id, 计数, role)` 确定性派生。
+
+    `role` ∈ user／assistant／system；`origin` ∈ user／ai／system。
+    调用方可传 `message_id` 实现恢复场景的幂等写入（M12 用确定性 ID）。
+    """
+    if role not in {"user", "assistant", "system"}:
+        raise ServiceError("INVALID_ARGUMENTS", "不支持的消息角色。", 422, {"role": role})
+    if session.get(StudySession, session_id) is None:
+        raise ServiceError("INVALID_ARGUMENTS", "会话不存在。", 422, {"session_id": session_id})
+    if run_id is not None:
+        run = session.get(StudyRun, run_id)
+        if run is None or run.session_id != session_id:
+            raise ServiceError(
+                "INVALID_ARGUMENTS", "Run 不属于该会话。", 422, {"run_id": run_id}
+            )
+    count = (
+        session.scalar(
+            select(func.count())
+            .select_from(StudyMessage)
+            .where(StudyMessage.session_id == session_id)
+        )
+        or 0
+    )
+    row = StudyMessage(
+        id=message_id or f"msg_{short_digest(session_id, str(count + 1), role)}",
+        session_id=session_id,
+        run_id=run_id,
+        role=role,
+        content_json=content,
+        anchor_json=anchor,
+        citations_json=citations,
+        origin=origin,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def messages_for_session(session: Session, session_id: str) -> list[StudyMessage]:
+    return list(
+        session.scalars(
+            select(StudyMessage)
+            .where(StudyMessage.session_id == session_id)
+            .order_by(StudyMessage.created_at, StudyMessage.id)
+        ).all()
+    )
+
+
+# ---------------------------------------------------------------------------
+# 启动恢复（M11，spec 8.7）
+# ---------------------------------------------------------------------------
+
+
+def recover_interrupted_runs() -> int:
+    """进程重启时恢复未到终态的 Run。
+
+    - `running` → `failed`（`RUN_INTERRUPTED`）：进程中断不是业务失败；
+    - `pending` → `cancelled`：尚未开始就丢失执行上下文；
+    - `awaiting_confirmation` 保留，等待用户经 `POST /study/runs/{id}/resume` 继续。
+
+    空库/未迁移时（例如健康检查测试）安静跳过：恢复是尽力而为，不能阻断启动。
+    """
+    from sqlalchemy.exc import OperationalError
+
+    from app.repository.db import get_session_factory
+
+    count = 0
+    with get_session_factory()() as session:
+        try:
+            runs = list(
+                session.scalars(
+                    select(StudyRun).where(
+                        StudyRun.status.in_(
+                            {RunStatus.RUNNING.value, RunStatus.PENDING.value}
+                        )
+                    )
+                ).all()
+            )
+            for run in runs:
+                if run.status == RunStatus.RUNNING.value:
+                    transition_run(
+                        session, run, RunStatus.FAILED, error_code="RUN_INTERRUPTED"
+                    )
+                else:
+                    transition_run(session, run, RunStatus.CANCELLED)
+                count += 1
+            session.commit()
+        except OperationalError:
+            session.rollback()
+            return 0
+        except Exception:
+            session.rollback()
+            raise
+    return count

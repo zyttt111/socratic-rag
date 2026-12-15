@@ -17,9 +17,9 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any
 
-from app.agent.prompts import render_prompt
+from app.agent.prompts import PromptError, load_prompt, render_prompt
 from app.config import Settings, get_settings
-from app.domain.enums import TOOL_ERROR_CODES
+from app.domain.enums import TOOL_ERROR_CODES, StudyMode
 from app.domain.harness import AgentLoopRequest, AgentLoopResult, ModelRequest
 from app.harness.cancellation import CancellationToken
 from app.harness.events import EventEmitter
@@ -57,15 +57,44 @@ class _BatchOutcome:
 
 
 def build_initial_messages(request: AgentLoopRequest) -> list[dict[str, Any]]:
-    """构造初始消息：locate system prompt + 用户问题（占位符不得硬编码）。"""
+    """构造初始消息：模式 system prompt + 历史消息 + 用户问题。
+
+    历史只出现一次：以独立消息加入 `messages`（spec 9.2 回放形状），
+    user prompt 不再重复注入历史文本（v1.7，D51）。
+    """
     context = _context_block(request)
-    history = _history_block(request.history)
-    system = render_prompt("locate_system")
-    user = render_prompt("locate_user", question=request.question, context=context, history=history)
+    system = _prompt_for_mode(request.mode, "system")
+    user = render_prompt(
+        _prompt_for_mode(request.mode, "user"), question=request.question, context=context
+    )
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     messages.extend(_history_messages(request.history))
     messages.append({"role": "user", "content": user})
     return messages
+
+
+_MODE_PROMPTS: dict[StudyMode, str] = {
+    StudyMode.LOCATE: "locate",
+    StudyMode.CLOSE_READ: "close_read",
+    StudyMode.SOCRATIC: "socratic",
+    StudyMode.COMPARE: "compare",
+}
+
+
+def _prompt_for_mode(mode: StudyMode, kind: str) -> str:
+    """模式 → prompt 文件名；M10 只有 locate，其余模式在 M14 提供文件前显式失败。
+
+    不静默回退到 locate，避免 `close_read` 被悄悄当成 `locate`。
+    """
+    stem = _MODE_PROMPTS.get(mode, "locate")
+    name = f"{stem}_{kind}"
+    try:
+        load_prompt(name)
+    except PromptError:
+        if stem != "locate":
+            raise PromptError(f"模式 {mode.value} 的 prompt 尚未提供：{name}") from None
+        raise
+    return name
 
 
 def _context_block(request: AgentLoopRequest) -> str:
@@ -78,19 +107,6 @@ def _context_block(request: AgentLoopRequest) -> str:
         f"当前段落：{request.anchor.block_id}\n"
         f"检索范围 document_ids：{request.scope.document_ids or [request.anchor.document_id]}"
     )
-
-
-def _history_block(history: list[dict[str, Any]]) -> str:
-    if not history:
-        return "（无）"
-    lines: list[str] = []
-    for entry in history[-6:]:
-        role = entry.get("role", "user")
-        content = str(entry.get("content", ""))
-        if len(content) > 500:
-            content = content[:500] + "…"
-        lines.append(f"{role}: {content}")
-    return "\n".join(lines)
 
 
 def _history_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -173,7 +189,14 @@ def _cancelled(
     )
 
 
-def _stop_for(code: str, *, steps: int, usage: dict[str, int | float], tool: str) -> AgentLoopResult:
+def _stop_for(
+    code: str,
+    *,
+    steps: int,
+    usage: dict[str, int | float],
+    tool: str,
+    evidence: list[str] | None = None,
+) -> AgentLoopResult:
     if code in NEEDS_USER_INPUT:
         return AgentLoopResult(
             status="needs_user_input",
@@ -181,8 +204,9 @@ def _stop_for(code: str, *, steps: int, usage: dict[str, int | float], tool: str
             error_details={"tool": tool},
             steps=steps,
             usage=usage,
+            evidence_span_ids=list(evidence or []),
         )
-    return _failed(code, steps=steps, usage=usage, details={"tool": tool})
+    return _failed(code, steps=steps, usage=usage, details={"tool": tool}, evidence=evidence)
 
 
 class AgentLoop:
@@ -313,7 +337,11 @@ class AgentLoop:
         for call in calls:
             if self.cancel_token.cancelled:
                 return _BatchOutcome(
-                    stop=_cancelled(steps=steps, usage=usage, evidence=evidence_span_ids),
+                    stop=_cancelled(
+                        steps=steps,
+                        usage=usage,
+                        evidence=[*evidence_span_ids, *new_evidence],
+                    ),
                     evidence_span_ids=tuple(new_evidence),
                 )
 
@@ -321,7 +349,13 @@ class AgentLoop:
             strategy = RETRIEVAL_STRATEGIES.get(name)
             if strategy is not None and strategy in exhausted_strategies:
                 return _BatchOutcome(
-                    stop=_stop_for("NO_EVIDENCE", steps=steps, usage=usage, tool=name),
+                    stop=_stop_for(
+                        "NO_EVIDENCE",
+                        steps=steps,
+                        usage=usage,
+                        tool=name,
+                        evidence=[*evidence_span_ids, *new_evidence],
+                    ),
                     evidence_span_ids=tuple(new_evidence),
                 )
 
@@ -346,12 +380,22 @@ class AgentLoop:
                 exhausted_strategies.add(strategy)
             if code == "CANCELLED":
                 return _BatchOutcome(
-                    stop=_cancelled(steps=steps, usage=usage, evidence=evidence_span_ids),
+                    stop=_cancelled(
+                        steps=steps,
+                        usage=usage,
+                        evidence=[*evidence_span_ids, *new_evidence],
+                    ),
                     evidence_span_ids=tuple(new_evidence),
                 )
             if code in STOP_ON_FAILURE:
                 return _BatchOutcome(
-                    stop=_stop_for(code, steps=steps, usage=usage, tool=name),
+                    stop=_stop_for(
+                        code,
+                        steps=steps,
+                        usage=usage,
+                        tool=name,
+                        evidence=[*evidence_span_ids, *new_evidence],
+                    ),
                     evidence_span_ids=tuple(new_evidence),
                 )
             consecutive_failures += 1

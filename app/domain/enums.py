@@ -144,10 +144,11 @@ TOOL_ERROR_CODES: frozenset[str] = frozenset(
     }
 )
 
-# Run 终态与 Agent Loop 失败还必须能记录这两个循环级错误码（spec 9.5、9.8）。
+# Run 终态与 Agent Loop 失败还必须能记录这三个循环级错误码（spec 9.5、9.8、9.4 v1.7）。
 RUN_ERROR_CODES: frozenset[str] = TOOL_ERROR_CODES | {
     "TOO_MANY_TOOL_FAILURES",
     "MAX_STEPS_EXCEEDED",
+    "RUN_INTERRUPTED",
 }
 
 

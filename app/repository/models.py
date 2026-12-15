@@ -257,6 +257,8 @@ class StudyRun(TimestampMixin, Base):
         ForeignKey("study_sessions.id", ondelete="CASCADE"), index=True
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    # 本次 Run 的 query/mode/anchor/scope/client_context；由 M11 创建时写入，禁止事后改写。
+    request_json: Mapped[dict | None] = mapped_column(JSON)
     model_name: Mapped[str | None] = mapped_column(String(128))
     prompt_version: Mapped[str | None] = mapped_column(String(64))
     started_at: Mapped[datetime | None] = mapped_column()
@@ -285,6 +287,32 @@ class AgentEvent(Base):
     run: Mapped[StudyRun] = relationship(back_populates="events")
 
     __table_args__ = (UniqueConstraint("run_id", "sequence"),)
+
+
+class StudyMessage(Base):
+    """会话消息（M11，迁移 0007）。
+
+    只追加；会话刷新、重开书、重启后都从本表恢复，不以浏览器内存为唯一来源。
+    `run_id` 可空（会话开场系统消息）；`citations_json` 只能引用本次 Run 的 Span。
+    """
+
+    __tablename__ = "study_messages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("study_sessions.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("study_runs.id", ondelete="SET NULL"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    anchor_json: Mapped[dict | None] = mapped_column(JSON)
+    citations_json: Mapped[list | None] = mapped_column(JSON)
+    origin: Mapped[str] = mapped_column(String(16), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.current_timestamp())
+
+    __table_args__ = (Index("ix_study_messages_session_order", "session_id", "created_at", "id"),)
 
 
 class MemoryProposal(TimestampMixin, Base):

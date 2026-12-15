@@ -74,6 +74,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     service = create_import_service(settings)
     # 未到终态的 Job 一律置 failed（IMPORT_INTERRUPTED），不做断点续解析。
     service.recover_interrupted()
+    # 未到终态的 Run：running → failed(RUN_INTERRUPTED)、pending → cancelled、
+    # awaiting_confirmation 保留（M11 起可经 resume 继续）。
+    from app.repository.study import recover_interrupted_runs
+
+    recover_interrupted_runs()
 
     yield
 

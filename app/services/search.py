@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 import numpy as np
@@ -50,6 +51,24 @@ def _compile(query: str) -> lexical.CompiledQuery:
     if compiled.is_empty:
         raise ServiceError("INVALID_ARGUMENTS", "查询不能为空。", 422)
     return compiled
+
+
+def _semantic_query(query: str) -> str:
+    """语义检索的查询归一化：不经过 FTS bigram 词法。
+
+    单字中文（“仁”“道”）在语义检索里是合法输入；`compile_query` 的单字拒绝
+    只属于 bigram 精确检索（v1.7，D52）。这里只做去空白、NFKC 与长度上限。
+    """
+    cleaned = unicodedata.normalize("NFKC", query.strip())
+    if not cleaned:
+        raise ServiceError("INVALID_ARGUMENTS", "查询不能为空。", 422)
+    if len(cleaned) > lexical.MAX_QUERY_CHARS:
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            f"查询超过 {lexical.MAX_QUERY_CHARS} 字符上限。",
+            422,
+        )
+    return cleaned
 
 
 def _assemble(
@@ -222,14 +241,14 @@ def _semantic_scope_partial(
 def _semantic_hits(
     session: Session,
     scope: BookScope,
-    compiled: lexical.CompiledQuery,
+    query: str,
     limit: int,
     provider: embedding_module.EmbeddingProvider,
     exclude_block_ids: list[str] | None = None,
 ) -> tuple[search_common.ScopeResolution, list[VectorHit]]:
     resolution = _semantic_scope(session, scope, provider)
     hits = _semantic_hits_for(
-        session, scope, compiled, limit, provider, resolution.document_ids, exclude_block_ids
+        session, scope, query, limit, provider, resolution.document_ids, exclude_block_ids
     )
     return resolution, hits
 
@@ -237,13 +256,13 @@ def _semantic_hits(
 def _semantic_hits_for(
     session: Session,
     scope: BookScope,
-    compiled: lexical.CompiledQuery,
+    query: str,
     limit: int,
     provider: embedding_module.EmbeddingProvider,
     document_ids: list[str],
     exclude_block_ids: list[str] | None = None,
 ) -> list[VectorHit]:
-    query_vector = np.asarray(provider.embed([compiled.query])[0], dtype=np.float32)
+    query_vector = np.asarray(provider.embed([query])[0], dtype=np.float32)
     return NumpyVectorIndex(session).search(
         query_vector,
         document_ids=document_ids,
@@ -263,16 +282,19 @@ def search_semantic(
     provider: embedding_module.EmbeddingProvider | None = None,
     exclude_block_ids: list[str] | None = None,
 ) -> SearchResult:
-    """M7 语义检索：整 Block 命中，`exact_text` 仍由原文切片。"""
+    """M7 语义检索：整 Block 命中，`exact_text` 仍由原文切片。
+
+    查询只做归一化，不做 FTS 分词；单字中文查询合法（v1.7，D52）。
+    """
     _validate_limit(limit)
-    compiled = _compile(query)
+    cleaned = _semantic_query(query)
     provider = provider or embedding_module.create_embedding_provider()
     if provider is None:
         raise ServiceError(
             "INDEX_NOT_READY", "Embedding 未配置，语义检索不可用。", 409
         )
     resolution, vector_hits = _semantic_hits(
-        session, scope, compiled, limit, provider, exclude_block_ids
+        session, scope, cleaned, limit, provider, exclude_block_ids
     )
     semantic_ranks = {hit.block_id: rank + 1 for rank, hit in enumerate(vector_hits)}
     items = _assemble(
@@ -284,7 +306,7 @@ def search_semantic(
         combined_scores={hit.block_id: hit.score for hit in vector_hits},
     )
     return SearchResult(
-        query=compiled.query,
+        query=cleaned,
         mode="semantic",
         items=items,
         partial_index=bool(resolution.skipped_document_ids),
@@ -327,6 +349,8 @@ def search_hybrid(
     _validate_limit(limit)
     settings = settings or get_settings()
     compiled = _compile(query)
+    # 语义一路用归一化查询，不走 FTS 词法（v1.7，D52）；精确一路仍用 compiled。
+    cleaned_query = _semantic_query(query)
     provider = provider if provider is not None else embedding_module.create_embedding_provider()
     if provider is None:
         exact = search_exact(session, scope=scope, query=compiled.query, limit=limit)
@@ -354,7 +378,7 @@ def search_hybrid(
             + ["语义索引未就绪，已降级为精确检索；未使用语义召回。"],
         )
     semantic_hits = _semantic_hits_for(
-        session, scope, compiled, limit, provider, semantic_resolution.document_ids
+        session, scope, cleaned_query, limit, provider, semantic_resolution.document_ids
     )
 
     semantic_ranks = {hit.block_id: rank + 1 for rank, hit in enumerate(semantic_hits)}

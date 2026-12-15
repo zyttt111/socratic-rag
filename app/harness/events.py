@@ -30,6 +30,7 @@ EVENT_TYPES: frozenset[str] = frozenset(
     {
         "run.started",
         "run.status_changed",
+        "run.resumed",
         "model.started",
         "model.completed",
         "tool.started",

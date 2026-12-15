@@ -19,6 +19,8 @@
 
 **v1.5 变更（2026-12-14，M9）**：落定模型网关与工具运行时契约——`ModelGateway` Protocol 与 `MODEL_PROVIDER`／`MODEL_BASE_URL` 语义（9.2、18.1）；工具调用的两阶段计时与线程执行模型、返回体上限（10.1）；`ServiceError` → `ToolError` 的 `retryable` 判定表（9.4）；会话/ Run 状态机、事件记录与 `run_id + sequence` 原子分配（8.7、16.1、16.2）；`study_sessions` 新增 `scope_json`（0006 迁移）。M9 只建基础设施，不实现 Agent Loop 与 HTTP API。决策记录见附录 A.9。
 
+**v1.7 变更（2026-12-15，M11/图准备）**：落定 Run 执行与恢复契约——新增 `RUN_INTERRUPTED` 错误码（9.4）；`study_runs` 增加 `request_json`，新增 `study_messages`（6.3、8.7、14.5）；明确 Run 执行器所有权、取消与启动恢复语义（8.7、14.5）；新增 `POST /study/runs/{id}/resume` 与显式 `run.resumed` 事件（14.5、9.7）；LangGraph checkpoint（`thread_id=run_id`）、节点幂等与节点事件只进 `/trace`、不进 SSE（11、16.1）；新增 `CHECKPOINT_PATH`／`GRAPH_TRACE_PATH` 配置（18.1）；`memories`／`memory_proposals` 明确计划中的 `scope_work_id`／`scope_document_id`／`source_note_id`（6.3，迁移 0008）。同时修正代码缺陷：历史消息重复注入、语义检索误用 FTS 单字规则、取消结果丢失本批证据（A.11）。`compare` 保持 P0 完整形态。
+
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
 ## 0. 如何结合 Claude 使用本文档
@@ -552,10 +554,11 @@ class StudyAnswer(BaseModel):
 | `concepts` | `id,work_id,canonical_name,aliases_json,status` | 概念主体 |
 | `concept_mentions` | `id,concept_id,span_id,mention_kind,verification_status` | 概念出现、定义或限定 |
 | `study_sessions` | `id,user_anchor_json,scope_json,mode,created_at,updated_at` | 学习会话；`scope_json` 保存 `BookScope` |
-| `study_runs` | `id,session_id,status,model_name,prompt_version,started_at,ended_at,error_code` | 一次 Agent 执行 |
+| `study_runs` | `id,session_id,status,request_json,model_name,prompt_version,started_at,ended_at,error_code,final_payload` | 一次 Agent 执行；`request_json` 保存本次 query／mode／anchor／scope（M11，迁移 0007） |
+| `study_messages` | `id,session_id,run_id,role,content_json,anchor_json,citations_json,origin,created_at` | 会话消息（M11，迁移 0007）；会话刷新／重开书后可恢复；`origin` ∈ `user`／`assistant`／`system` |
 | `agent_events` | `id,run_id,sequence,event_type,payload_json,created_at` | 有序事件日志 |
-| `memory_proposals` | `id,run_id,memory_type,payload_json,evidence_json,status` | 待确认记忆 |
-| `memories` | `id,memory_type,status,payload_json,evidence_json,supersedes_id,created_at,updated_at` | 正式记忆 |
+| `memory_proposals` | `id,run_id,memory_type,payload_json,evidence_json,status,scope_work_id,scope_document_id,source_note_id` | 待确认记忆；scope 与审计链字段随 EX4 落库（迁移 0008） |
+| `memories` | `id,memory_type,status,payload_json,evidence_json,supersedes_id,scope_work_id,scope_document_id,source_note_id,created_at,updated_at` | 正式记忆；召回按 `scope_work_id` 过滤 |
 | `review_items` | `id,memory_id,due_at,state_json` | 可选复习项 |
 | `document_tags` | `id,document_id,tag_type,label,source,created_at` | 立场等标签（P1）；`source` 为 `user`／`imported`／`ai_proposed`，AI 标签不自动生效 |
 | `notes` | `id,document_id,work_id,block_id,selection_start,selection_end,note_type,origin,body_md,source_run_id,source_span_ids,status,created_at,updated_at` | 用户工作区笔记（EX1）；不参与证据门禁；删除书时标记 `source_stale`，正文保留 |
@@ -613,6 +616,8 @@ class StudyAnswer(BaseModel):
 - `toc_json` 保存完整目录树；`sections.parent_id` 不用于推导 `section_path`。
 - 任何 API 读取 `deleting` 文档的目录／正文／位置时必须立即返回 `DOCUMENT_DELETING`，不得返回旧数据。
 - `memory_proposals.status != approved` 时，不进入已验证记忆检索。
+- `study_messages` 的 `run_id` 必须属于同一 `session_id`；`citations_json` 只能包含本次 Run 的 EvidencePacket 内 Span。
+- 同一 `run_id` 的 `agent_events` 序号连续且唯一；`resume` 后新事件必须从已有最大 `sequence + 1` 继续，不重排、不重复。
 - AI 解释不能覆盖原文；用户笔记不能覆盖 AI 原始输出，应形成修订记录。
 
 ---
@@ -1206,6 +1211,23 @@ v1.1 跨作者补充规则：
 | `scope_json` | `BookScope` JSON（0006 迁移新增）；会话模式为 `document_ids=[]` |
 | `mode` | `StudyMode` 枚举值 |
 
+`study_runs`（M11 起）：
+
+| 字段 | 语义 |
+|---|---|
+| `request_json` | 本次 Run 的 `query`／`mode`／`anchor`／`scope`／`client_context`；由 M11 在创建时写入，禁止事后改写 |
+| `model_name`／`prompt_version` | 创建时写入，用于 Trace 还原（16.1） |
+| `final_payload` | 终态回答结构（12.1）；只有通过 M13 校验的内容才能写入 |
+| `started_at`／`ended_at` | 进入 `running`／终态时写入 |
+
+`study_messages`（M11 起）：一条消息一行，`role` ∈ `user`／`assistant`／`system`；`run_id` 可空（会话开场系统消息）；`content_json` 保存文本与结构，`anchor_json`／`citations_json` 保存该消息的锚点与引用。消息只追加；会话刷新、重开书、重启后都从本表恢复，不以浏览器内存为唯一来源。
+
+**执行所有权（M11）**：`pending → running → …` 的推进由 Run 执行器（`app/harness/run_manager.py`）负责；Agent Loop 只返回 `AgentLoopResult`，不推进状态（D43 的延续）。执行器只允许单 Run 单线程；一个 Run 结束时必须写终态与 `study_messages`。
+
+**取消（M11）**：`pending`／排队中的 Run 直接 `pending → cancelled`；`running` 的 Run 通过 `CancellationToken` 协作取消，收到 `cancelled` 结果后置 `cancelled`；取消后不再发起模型调用，也不再写记忆提案。
+
+**启动恢复（M11）**：服务启动时，`running` 状态的 Run 必须是“进程中断”的产物，统一置 `failed` 并记录 `RUN_INTERRUPTED`；`pending` 的 Run 置 `cancelled`（尚未开始就丢失执行上下文）；`awaiting_confirmation` 的 Run **保留**，可经 `POST /study/runs/{id}/resume` 恢复。不得静默删除或重跑。
+
 `study_runs` 状态机（只允许下列转移）：
 
 ```text
@@ -1337,6 +1359,7 @@ class ToolResult(BaseModel):
 | `CANCELLED` | false | 用户已取消，M10 立即停止 |
 | `PERMISSION_DENIED` | false | 工具不在当前 Run 白名单 |
 | `INTERNAL_ERROR` | false | 不作为可重试错误，避免掩盖缺陷 |
+| `RUN_INTERRUPTED` | false | 进程中断，不是模型或工具导致的失败；只能重新发起 Run（9.4 错误码表，v1.7） |
 | 其它未知 code | false | 保守处理；记录日志 |
 
 - 错误 `details` 只放结构化字段（如 `{"block_id": ...}`），**不含堆栈、SQL、文件路径或密钥**。
@@ -1366,6 +1389,7 @@ TIMEOUT
 CANCELLED
 PERMISSION_DENIED
 INTERNAL_ERROR
+RUN_INTERRUPTED       进程中断（M11 启动恢复，v1.7）
 ```
 
 导入阶段错误码（M1/M3 使用，前端按 code 给出可操作提示，不展示堆栈）：
@@ -1511,6 +1535,7 @@ class AgentLoopResult(BaseModel):
 ```text
 run.started
 run.status_changed
+run.resumed              # v1.7：显式 resume 后发一次；payload 带 resumed_from="awaiting_confirmation"／"interrupted"
 model.started
 model.completed
 tool.started
@@ -1524,6 +1549,8 @@ run.completed
 run.failed
 run.cancelled
 ```
+
+图节点事件（`graph.node.*`）不进 SSE、不写入 `agent_events`，只写入 `GRAPH_TRACE_PATH` 的 JSONL 调试镜像（16.1）；这样图实现细节不会泄漏成对外契约。
 
 ---
 
@@ -1786,6 +1813,23 @@ Anchor 的 Block 不属于 `document_id` 或不存在 → `BLOCK_NOT_FOUND`。
 
 ## 11. LangGraph 学习 Workflow
 
+### 11.0 图与 Loop 的职责边界（v1.7）
+
+| 层 | 负责 | 不负责 |
+|---|---|---|
+| LangGraph 图（`app/agent/study_graph.py`） | 会话生命周期、节点编排、条件边（repair／教学模式／compare 扇出）、中断与恢复 | 不复制 Span／哈希／证据校验、不执行工具、不写 `agent_events` |
+| Agent Loop（`app/harness/agent_loop.py`，M10） | 一次模型—工具循环的执行 | 不推进 Run 状态、不构造 EvidencePacket |
+| 服务层 | 确定性规则：`evidence.py`（唯一 Span 写入口）、`citation_renderer.py`（校验与渲染）、`memory.py`（记忆状态机） | 不被图内联实现 |
+| 持久化 | `agent_events`（产品事实与 SSE）、`study_messages`（会话消息）、checkpoint（图状态） | 三者互不替代 |
+
+**checkpoint 契约**：`thread_id = run_id`；checkpointer 存于 `CHECKPOINT_PATH`（默认 `data/checkpoints.db`），与 `app.db` 分离，删除后不影响原文、事件与记忆。checkpoint 只保存图状态（`StudyState`），不保存原文切片；Span 仍只以 `span_id` 形式出现在状态里。
+
+**中断与恢复**：图在两类节点中断——`ask_user`（`CONTEXT_REQUIRED`／多候选）与 `await_confirmation`（记忆提案）。恢复只允许通过 `POST /study/runs/{id}/resume`（显式），且必须在同一 `run_id`、同一 `thread_id` 上继续。恢复前 Run 必须处于 `awaiting_confirmation`，否则返回 `INVALID_ARGUMENTS`。
+
+**节点幂等**：LangGraph 恢复时会从头重放已执行节点。所有节点都必须幂等：读取类节点天然幂等；写类节点（记忆提案）必须使用确定性 ID（`proposal_{run_id}_{n}`），恢复重放返回同一行，不新建。事件写入由执行器按 `run_id + sequence` 去重（8.7）。
+
+**与直接 Loop 等价**：同一 `FakeModelGateway` 脚本下，图路径与直接 Loop 路径的最终 `final_payload`、证据集合、`answer.ready`／`run.*` 事件语义必须一致；图特有的节点事件只进 trace。这是 M12 的验收口径。
+
 ### 11.1 StudyState
 
 ```python
@@ -1806,7 +1850,10 @@ class StudyState(TypedDict, total=False):
     retry_count: int
     memory_proposal_ids: list[str]
     final_payload: dict
+    hint_level: int              # v1.7：Socratic 0–4，跨轮次持久，刷新不重置
 ```
+
+状态中不得保存原文文本；证据一律以 `span_id` 引用，由服务层现切（CLAUDE.md 第 1 条）。
 
 ### 11.2 节点与边
 
@@ -2301,7 +2348,8 @@ Tool Runtime（M9）包装；它们不调用模型、不产生业务副作用（
 | GET | `/api/v1/study/runs/{id}` | Run 当前状态与最终 Payload |
 | GET | `/api/v1/study/runs/{id}/events` | SSE 事件流 |
 | POST | `/api/v1/study/runs/{id}/cancel` | 取消执行 |
-| GET | `/api/v1/study/runs/{id}/trace` | 本地事件与工具调试信息 |
+| GET | `/api/v1/study/runs/{id}/trace` | 本地事件与工具调试信息（合并 `agent_events` 与 `GRAPH_TRACE_PATH` 的节点事件） |
+| POST | `/api/v1/study/runs/{id}/resume` | 恢复 `awaiting_confirmation` 的 Run（v1.7，显式）；恢复会发 `run.resumed` |
 | POST | `/api/v1/study/runs/{id}/general-discussion` | 用户显式选择转为一般性讨论（v1.1） |
 
 创建会话（v1.1）：
@@ -2338,6 +2386,24 @@ Tool Runtime（M9）包装；它们不调用模型、不产生业务副作用（
 `CONTEXT_REQUIRED` 及可选作者列表。
 
 响应：`202 Accepted`，返回 `run_id` 和 SSE 地址。前端先建立事件流或立即轮询 Run，避免只依赖一次性连接。
+
+`POST /study/runs/{id}/resume`（v1.7）：
+
+```json
+{
+  "proposal_id": "proposal_run_x_1",
+  "decision": "approve",
+  "edited_payload": null
+}
+```
+
+- 仅当 Run 状态为 `awaiting_confirmation` 时可用；其它状态返回 `INVALID_ARGUMENTS`；
+- `decision` ∈ `approve`／`reject`／`edit_approve`；`reject` 后 Run 以 `completed` 结束且 `final_payload` 保留拒绝说明；
+- 恢复必须发 `run.resumed`，之后的事件按已有最大 `sequence + 1` 继续；
+- 重复 `resume` 同一已恢复 Run 返回当前状态，不重复发事件、不重复写提案；
+- 澄清型中断（`ask_user`）的恢复同样走该端点，`proposal_id` 为空、`decision=select` 携带候选 ID。
+
+SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；事件 `id` 字段取 `sequence`，浏览器 `EventSource` 自动携带 `Last-Event-ID`；也接受查询参数 `after_sequence`。Run 已终态且无遗漏时，客户端可直接取 `GET /study/runs/{id}` 的 `final_payload`。
 
 ### 14.6 SSE 事件
 
@@ -2577,6 +2643,16 @@ idle
 ## 16. 可观测性、错误与安全
 
 ### 16.1 每次 Run 记录
+
+**三类记录的分工（v1.7）**：
+
+| 记录 | 位置 | 内容 | 对外 |
+|---|---|---|---|
+| `agent_events` | `app.db` | 9.7 事件，产品事实源，`(run_id, sequence)` 唯一 | SSE、`/trace`、评测 |
+| `graph_trace.jsonl` | `GRAPH_TRACE_PATH` | 图节点开始/结束/中断/恢复，含节点名与耗时摘要 | 只经 `/trace`；不进 SSE |
+| checkpoint | `CHECKPOINT_PATH` | `StudyState` 快照 | 运行时恢复 |
+
+节点事件严禁写入 `agent_events`；新增对外事件类型必须先改 9.7。三类记录都不含密钥与完整原文。
 
 - Run ID、Session ID、模式、Prompt 版本；
 - 本次 `BookScope` 与点名的作者集合；
@@ -2881,7 +2957,11 @@ TOOL_TIMEOUT_SECONDS=30
 TOOL_RESULT_MAX_CHARS=30000
 TOOL_SPAN_MAX_CHARS=2000
 MODEL_TIMEOUT_SECONDS=120
+CHECKPOINT_PATH=./data/checkpoints.db
+GRAPH_TRACE_PATH=./data/logs/graph_trace.jsonl
 ```
+
+`CHECKPOINT_PATH`（v1.7）是 LangGraph checkpointer 的独立 SQLite 文件；`GRAPH_TRACE_PATH` 是图节点事件的 JSONL 调试镜像。两者都是派生数据：删除后不影响原文、`agent_events`、`study_messages` 与记忆；目录随 `APP_DATA_DIR` 初始化。
 
 密钥只从本地环境或本地私密配置读取，不提交仓库，不出现在 Trace 和导出中。
 
@@ -3682,3 +3762,19 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D41 | 历史回放使用项目中性形状，Adapter 负责映射为 LangChain／厂商格式；空或重复 `call.id` 由 Loop 生成确定性 ID | 真实 Provider 拒绝“tool 消息无前置 tool_calls”；FakeGateway 无法暴露该问题，故在 Adapter 边界补映射与测试 |
 | D42 | `STOP_ON_FAILURE` 由 9.4 表推导（全部不可重试码），`NEEDS_USER_INPUT` 为 `{CONTEXT_REQUIRED, NO_EVIDENCE}` | 不在两处重复维护错误码；9.4 表变更自动生效 |
 | D43 | M10 创建/推进 Run 状态仍属 M11；Loop 只读 settings 与注入的 model/tools | D35 的分层延续：Loop 可单测、可嵌入 LangGraph（M12），不拥有生命周期 |
+
+### A.11 v1.7 Run 执行、图与缺陷修正决策（2026-12-15）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D44 | Run 执行器归 M11（`run_manager.py`），单 Run 单线程；取消分两级（pending 直置 cancelled，running 走 token） | 与 `imports.py` 的协作式取消一致；避免多线程写同一 SQLite |
+| D45 | 启动恢复：`running → failed(RUN_INTERRUPTED)`、`pending → cancelled`、`awaiting_confirmation` 保留 | 进程中断不是业务失败；确认型中断必须可跨重启（记忆需确认的产品承诺） |
+| D46 | `RUN_INTERRUPTED` 进入 9.4 错误码表并纳入 `RUN_ERROR_CODES` | `transition_run` 只接受登记码；缺码会导致恢复路径无法写 failed |
+| D47 | `resume` 为显式端点；重复调用幂等；恢复发 `run.resumed` | 前端从澄清卡／确认卡统一调用；事件序列可重放 |
+| D48 | 图节点事件只进 `graph_trace.jsonl`，经 `/trace` 读取；SSE 仅 9.7 事件 | 防止图实现细节泄漏为对外契约；SSE 数据源单一 |
+| D49 | checkpoint 独立于 `app.db`，`thread_id=run_id`，状态只存 `span_id` | 派生可删除、原文唯一事实源不被复制 |
+| D50 | 节点幂等：写类节点使用确定性 ID（`proposal_{run_id}_{n}`） | LangGraph 恢复会重放已执行节点，避免重复提案 |
+| D51 | 修正 M10 历史重复注入：历史只作为独立消息出现一次，`{history}` 占位符从 user prompt 移除 | 同一历史文本被注入两次会膨胀上下文并混淆模型 |
+| D52 | 语义检索不再经过 FTS `compile_query` 的单字拒绝；使用独立查询归一化 | 语义检索应接受自然语言；单字拒绝只属于 bigram 精确检索 |
+| D53 | 取消结果保留本批已收集 `evidence_span_ids` | `AgentLoopResult` 是公开契约；取消不应丢弃已发生的只读证据 |
+| D54 | `compare` 维持 P0 完整形态：per-author／comparison／synthesis 校验 + 分组展示 + 缺作者覆盖 + 评测 Case | 产品纵深与企业项目互补；M8 分组已就绪，增量可控 |
