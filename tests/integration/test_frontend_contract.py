@@ -14,11 +14,16 @@
 
 import json
 import os
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import PROJECT_ROOT
+from app.domain.harness import ModelResponse
+from app.harness.model_gateway import FakeModelGateway
+from app.harness.run_manager import get_run_manager
+from tests.integration.test_events_and_runs import _anchor_for
 from tests.integration.test_import_api import _import_ready, _upload
 
 FIXTURES = PROJECT_ROOT / "tests" / "fixtures"
@@ -140,6 +145,54 @@ def _record(api: TestClient) -> dict[str, list[str]]:
     deleted = api.delete(f"/api/v1/documents/{other['document_id']}")
     assert deleted.status_code == 200, deleted.text
     payloads["deleteDocumentResult"] = deleted.json()
+
+    # M11 学习会话与 Run（FakeModelGateway 脚本化，离线）
+    anchor = _anchor_for(document_id)
+    manager = get_run_manager()
+    manager.set_gateway_factory(
+        lambda: FakeModelGateway(
+            responses=[
+                ModelResponse(
+                    assistant_message={"role": "assistant", "content": "草稿回答"},
+                    finish_reason="stop",
+                )
+            ]
+        )
+    )
+    session_resp = api.post(
+        "/api/v1/study/sessions",
+        json={
+            "anchor": anchor.model_dump(mode="json"),
+            "scope": {"document_ids": [document_id]},
+            "mode": "locate",
+        },
+    )
+    assert session_resp.status_code == 200, session_resp.text
+    payloads["studySession"] = session_resp.json()
+    run_resp = api.post(
+        "/api/v1/study/runs",
+        json={
+            "session_id": payloads["studySession"]["id"],
+            "query": "这段话在说什么？",
+            "mode": "locate",
+            "anchor": anchor.model_dump(mode="json"),
+        },
+    )
+    assert run_resp.status_code == 202, run_resp.text
+    payloads["studyRunCreated"] = run_resp.json()
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        run_view = api.get(f"/api/v1/study/runs/{payloads['studyRunCreated']['run_id']}").json()
+        if run_view["status"] in {"completed", "failed", "cancelled"}:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("study run did not reach terminal state")
+    payloads["studyRun"] = run_view
+    messages = api.get(
+        f"/api/v1/study/sessions/{payloads['studySession']['id']}/messages"
+    ).json()["items"]
+    payloads["studyMessage"] = messages[-1]
     return {name: sorted(payload) for name, payload in payloads.items()}
 
 

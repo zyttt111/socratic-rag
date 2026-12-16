@@ -43,6 +43,11 @@ export function SelectionToolbar({ documentId, selection, onDone }: Props) {
     );
   };
 
+  const ask = () => {
+    setTab("study");
+    onDone();
+  };
+
   return (
     <div
       className="selection-toolbar"
@@ -59,12 +64,7 @@ export function SelectionToolbar({ documentId, selection, onDone }: Props) {
       <button type="button" disabled={createNote.isPending} onClick={excerpt}>
         摘录
       </button>
-      <button
-        type="button"
-        disabled
-        title="AI 会话尚未接入，接入后可以从选中文字直接提问"
-        aria-disabled="true"
-      >
+      <button type="button" onClick={ask}>
         提问
       </button>
       {createNote.error ? (

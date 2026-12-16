@@ -76,12 +76,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     service.recover_interrupted()
     # 未到终态的 Run：running → failed(RUN_INTERRUPTED)、pending → cancelled、
     # awaiting_confirmation 保留（M11 起可经 resume 继续）。
+    from app.harness.run_manager import create_run_manager, reset_run_manager
     from app.repository.study import recover_interrupted_runs
 
     recover_interrupted_runs()
+    create_run_manager(settings)
 
     yield
 
+    reset_run_manager()
     reset_import_service()
     from app.repository.db import reset_engine
 
@@ -167,7 +170,7 @@ def create_app() -> FastAPI:
 
 def register_routes(app: FastAPI) -> None:
     """挂载业务路由。新增 API 模块时在这里 include_router，不要写进 create_app。"""
-    from app.api import books, context, health, imports, notes, search
+    from app.api import books, context, health, imports, notes, search, study
 
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(imports.router, prefix="/api/v1")
@@ -175,6 +178,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(context.router, prefix="/api/v1")
     app.include_router(notes.router, prefix="/api/v1")
     app.include_router(search.router, prefix="/api/v1")
+    app.include_router(study.router, prefix="/api/v1")
     app.include_router(health.page_router)
 
     @app.get("/api/v1/meta")

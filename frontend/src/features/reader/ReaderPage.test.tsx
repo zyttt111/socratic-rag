@@ -276,7 +276,7 @@ describe("ReaderPage 选区", () => {
     expect(screen.queryByRole("toolbar")).toBeNull();
   });
 
-  it("offers excerpt and note actions for a single-block selection", async () => {
+  it("offers excerpt, note and ask actions for a single-block selection", async () => {
     installApiMock(readerRoutes());
     renderReader();
     await screen.findByText(B1);
@@ -285,7 +285,7 @@ describe("ReaderPage 选区", () => {
     expect(await screen.findByRole("toolbar", { name: "选中文字的操作" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "摘录" })).toBeTruthy();
     const ask = screen.getByRole("button", { name: "提问" }) as HTMLButtonElement;
-    expect(ask.disabled).toBe(true);
+    expect(ask.disabled).toBe(false);
   });
 });
 

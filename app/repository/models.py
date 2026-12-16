@@ -305,6 +305,8 @@ class StudyMessage(Base):
     run_id: Mapped[str | None] = mapped_column(
         ForeignKey("study_runs.id", ondelete="SET NULL"), index=True
     )
+    # 会话内单调递增序号（v1.8，D55）；消息恢复按它排序，不依赖秒级 created_at。
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     anchor_json: Mapped[dict | None] = mapped_column(JSON)
@@ -312,7 +314,7 @@ class StudyMessage(Base):
     origin: Mapped[str] = mapped_column(String(16), nullable=False, default="system")
     created_at: Mapped[datetime] = mapped_column(server_default=func.current_timestamp())
 
-    __table_args__ = (Index("ix_study_messages_session_order", "session_id", "created_at", "id"),)
+    __table_args__ = (Index("ix_study_messages_session_order", "session_id", "ordinal"),)
 
 
 class MemoryProposal(TimestampMixin, Base):

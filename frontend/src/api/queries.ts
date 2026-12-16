@@ -23,6 +23,10 @@ import type {
   NoteType,
   ReadingPosition,
   SectionBlocks,
+  StudyMessage,
+  StudyRun,
+  StudyRunCreated,
+  StudySession,
   TocResponse,
   UploadResult,
   Work,
@@ -312,5 +316,91 @@ export function usePurgeNote(documentId: string) {
     mutationFn: (noteId: string) =>
       api.delete<{ note_id: string; purged: boolean }>(`/notes/${noteId}`, { purge: true }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 学习会话（M11，spec 14.5）
+// ---------------------------------------------------------------------------
+
+export interface StudyAnchorBody {
+  work_id: string;
+  edition_id: string;
+  document_id: string;
+  section_id: string;
+  block_id: string;
+  selection_start?: number | null;
+  selection_end?: number | null;
+}
+
+/** 阅读模式会话按 `(document_id, mode)` 幂等创建；请求体变化时自动重新获取。 */
+export function useStudySession(anchor: StudyAnchorBody | null, mode = "locate") {
+  const anchorKey = anchor
+    ? `${anchor.document_id}:${anchor.section_id}:${anchor.block_id}:${anchor.selection_start ?? ""}:${anchor.selection_end ?? ""}`
+    : "";
+  return useQuery({
+    queryKey: ["study-session", anchor?.document_id ?? "", mode, anchorKey] as const,
+    queryFn: () =>
+      api.post<StudySession>("/study/sessions", {
+        anchor,
+        scope: anchor ? { document_ids: [anchor.document_id] } : { document_ids: [] },
+        mode,
+      }),
+    enabled: anchor !== null,
+    staleTime: Infinity,
+  });
+}
+
+export function useStudyMessages(sessionId: string | null) {
+  return useQuery({
+    queryKey: ["study-messages", sessionId] as const,
+    queryFn: async () =>
+      (await api.get<{ session_id: string; items: StudyMessage[]; total: number }>(
+        `/study/sessions/${sessionId}/messages`,
+      ))?.items ?? [],
+    enabled: sessionId !== null,
+  });
+}
+
+export function useStudyRun(runId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ["study-run", runId] as const,
+    queryFn: () => api.get<StudyRun>(`/study/runs/${runId}`),
+    enabled: runId !== null && enabled,
+    // SSE 断开时由调用方驱动轮询；这里只暴露数据
+    retry: false,
+  });
+}
+
+/** SSE 降级时的轮询：每 POLL_MS 取一次 Run，终态自动停止。 */
+export function useStudyRunPolling(runId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["study-run-poll", runId] as const,
+    queryFn: () => api.get<StudyRun>(`/study/runs/${runId}`),
+    enabled: runId !== null && enabled,
+    refetchInterval: (current) =>
+      current.state.data && isTerminalRunStatus(current.state.data.status) ? false : POLL_MS,
+    retry: false,
+  });
+}
+
+export function isTerminalRunStatus(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+export function useCreateStudyRun() {
+  return useMutation({
+    mutationFn: (body: {
+      session_id: string;
+      query: string;
+      mode: string;
+      anchor: StudyAnchorBody;
+    }) => api.post<StudyRunCreated>("/study/runs", body),
+  });
+}
+
+export function useCancelStudyRun() {
+  return useMutation({
+    mutationFn: (runId: string) => api.post<StudyRun>(`/study/runs/${runId}/cancel`),
   });
 }

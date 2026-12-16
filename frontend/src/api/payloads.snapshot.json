@@ -320,6 +320,50 @@
     "span_id",
     "start"
   ],
+  "studyMessage": [
+    "anchor",
+    "citations",
+    "content",
+    "created_at",
+    "id",
+    "ordinal",
+    "origin",
+    "role",
+    "run_id",
+    "session_id"
+  ],
+  "studyRun": [
+    "created_at",
+    "ended_at",
+    "error_code",
+    "events_url",
+    "final_payload",
+    "id",
+    "model_name",
+    "prompt_version",
+    "request",
+    "session_id",
+    "started_at",
+    "status",
+    "updated_at"
+  ],
+  "studyRunCreated": [
+    "events_url",
+    "run_id",
+    "session_id",
+    "status"
+  ],
+  "studySession": [
+    "active_run_id",
+    "anchor",
+    "created_at",
+    "id",
+    "message_count",
+    "mode",
+    "requested_authors",
+    "scope",
+    "updated_at"
+  ],
   "tocNode": [
     "children",
     "fragment",

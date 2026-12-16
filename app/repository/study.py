@@ -1,8 +1,9 @@
-"""学习会话与 Run 的持久化（DEVELOPMENT_SPEC 8.7，v1.5）。
+"""学习会话与 Run 的持久化（DEVELOPMENT_SPEC 8.7，v1.5/v1.8）。
 
 只做状态机与查询，不承载检索/证据逻辑。状态转移严格按 8.7：
 `pending → running → completed | failed | cancelled`，另有
-`running → awaiting_confirmation → completed | cancelled` 与 `pending → cancelled`。
+`running → awaiting_confirmation → completed | cancelled`、
+`awaiting_confirmation → running`（v1.8，resume）与 `pending → cancelled`。
 重复到达终态或非法转移一律抛 `ServiceError`，不静默覆盖。
 """
 
@@ -40,7 +41,7 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
         }
     ),
     RunStatus.AWAITING_CONFIRMATION.value: frozenset(
-        {RunStatus.COMPLETED.value, RunStatus.CANCELLED.value}
+        {RunStatus.RUNNING.value, RunStatus.COMPLETED.value, RunStatus.CANCELLED.value}
     ),
     RunStatus.COMPLETED.value: frozenset(),
     RunStatus.FAILED.value: frozenset(),
@@ -199,10 +200,19 @@ def append_message(
         )
         or 0
     )
+    next_ordinal = (
+        session.scalar(
+            select(func.max(StudyMessage.ordinal)).where(
+                StudyMessage.session_id == session_id
+            )
+        )
+        or 0
+    ) + 1
     row = StudyMessage(
         id=message_id or f"msg_{short_digest(session_id, str(count + 1), role)}",
         session_id=session_id,
         run_id=run_id,
+        ordinal=next_ordinal,
         role=role,
         content_json=content,
         anchor_json=anchor,
@@ -215,11 +225,12 @@ def append_message(
 
 
 def messages_for_session(session: Session, session_id: str) -> list[StudyMessage]:
+    """按会话内 `ordinal` 升序恢复消息（v1.8，D55）；不依赖秒级 created_at。"""
     return list(
         session.scalars(
             select(StudyMessage)
             .where(StudyMessage.session_id == session_id)
-            .order_by(StudyMessage.created_at, StudyMessage.id)
+            .order_by(StudyMessage.ordinal)
         ).all()
     )
 

@@ -12,6 +12,7 @@ import type { Block } from "../../api/types";
 import { getBlockSelection } from "../../components/domSelection";
 import { NotesPanel } from "../notes/NotesPanel";
 import { SelectionToolbar } from "../notes/SelectionToolbar";
+import { StudyPanel } from "../study/StudyPanel";
 import {
   flattenLeaves,
   initialPlan,
@@ -553,9 +554,18 @@ export default function ReaderPage() {
             />
           ) : null}
           {tab === "study" ? (
-            <p className="side-placeholder">
-              AI 会话将在后续版本接入。到时可以从当前段落或选中文字直接提问，回答里的引文可以跳回原文。
-            </p>
+            <StudyPanel
+              documentId={documentId}
+              document={documentQuery.data}
+              onOpenAnchor={(target) =>
+                void openBlock(
+                  target.blockId,
+                  target.start !== undefined && target.end !== undefined
+                    ? { start: target.start, end: target.end }
+                    : undefined,
+                )
+              }
+            />
           ) : null}
           {tab === "memory" ? (
             <p className="side-placeholder">

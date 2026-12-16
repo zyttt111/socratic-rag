@@ -411,3 +411,52 @@ export interface EvidencePacket {
   missing_authors: string[];
   truncated: boolean;
 }
+
+/** M11 学习会话（spec 14.5）。 */
+export interface StudySession {
+  id: string;
+  mode: string;
+  anchor: ReadingAnchor | null;
+  scope: BookScope;
+  requested_authors: string[];
+  active_run_id: string | null;
+  message_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface StudyMessage {
+  id: string;
+  session_id: string;
+  run_id: string | null;
+  ordinal: number;
+  role: string;
+  content: Record<string, unknown>;
+  anchor: ReadingAnchor | null;
+  citations: EvidenceItem[] | null;
+  origin: string;
+  created_at: string | null;
+}
+
+export interface StudyRun {
+  id: string;
+  session_id: string;
+  status: string;
+  request: Record<string, unknown> | null;
+  model_name: string | null;
+  prompt_version: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  error_code: string | null;
+  final_payload: Record<string, unknown> | null;
+  events_url: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface StudyRunCreated {
+  run_id: string;
+  session_id: string;
+  status: string;
+  events_url: string;
+}

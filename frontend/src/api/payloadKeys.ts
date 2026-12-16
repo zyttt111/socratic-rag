@@ -34,6 +34,10 @@ import type {
   SearchHit,
   SectionBlocks,
   SpanView,
+  StudyMessage,
+  StudyRun,
+  StudyRunCreated,
+  StudySession,
   TocNode,
   UploadResult,
   Work,
@@ -405,6 +409,54 @@ const evidencePacket: Record<keyof EvidencePacket, true> = {
   truncated: true,
 };
 
+const studySession: Record<keyof StudySession, true> = {
+  id: true,
+  mode: true,
+  anchor: true,
+  scope: true,
+  requested_authors: true,
+  active_run_id: true,
+  message_count: true,
+  created_at: true,
+  updated_at: true,
+};
+
+const studyMessage: Record<keyof StudyMessage, true> = {
+  id: true,
+  session_id: true,
+  run_id: true,
+  ordinal: true,
+  role: true,
+  content: true,
+  anchor: true,
+  citations: true,
+  origin: true,
+  created_at: true,
+};
+
+const studyRun: Record<keyof StudyRun, true> = {
+  id: true,
+  session_id: true,
+  status: true,
+  request: true,
+  model_name: true,
+  prompt_version: true,
+  started_at: true,
+  ended_at: true,
+  error_code: true,
+  final_payload: true,
+  events_url: true,
+  created_at: true,
+  updated_at: true,
+};
+
+const studyRunCreated: Record<keyof StudyRunCreated, true> = {
+  run_id: true,
+  session_id: true,
+  status: true,
+  events_url: true,
+};
+
 const lists = {
   health,
   capabilities,
@@ -438,6 +490,10 @@ const lists = {
   evidenceItem,
   evidenceGroup,
   evidencePacket,
+  studySession,
+  studyMessage,
+  studyRun,
+  studyRunCreated,
 };
 
 export const payloadKeys: Record<string, string[]> = Object.fromEntries(

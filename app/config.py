@@ -61,12 +61,23 @@ class Settings(BaseSettings):
     tool_result_max_chars: int = Field(default=30000, ge=1)
     tool_span_max_chars: int = Field(default=2000, ge=1)
     model_timeout_seconds: float = 120
+    # M12 图使用；v1.7 spec 18.1 定义，留空时落在 APP_DATA_DIR 下。
+    checkpoint_path: Path | None = None
+    graph_trace_path: Path | None = None
 
     @property
     def database_url(self) -> str:
         if self.app_database_url:
             return self.app_database_url
         return f"sqlite:///{(self.app_data_dir / 'app.db').resolve()}"
+
+    @property
+    def resolved_checkpoint_path(self) -> Path:
+        return self.checkpoint_path or (self.app_data_dir / "checkpoints.db")
+
+    @property
+    def resolved_graph_trace_path(self) -> Path:
+        return self.graph_trace_path or (self.app_data_dir / "logs" / "graph_trace.jsonl")
 
     @property
     def originals_dir(self) -> Path:
@@ -88,6 +99,8 @@ class Settings(BaseSettings):
         for d in (self.app_data_dir, self.originals_dir, self.converted_dir,
                   self.indexes_dir, self.logs_dir):
             d.mkdir(parents=True, exist_ok=True)
+        for path in (self.resolved_checkpoint_path, self.resolved_graph_trace_path):
+            path.parent.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache

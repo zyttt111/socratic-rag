@@ -4,14 +4,16 @@ Revision ID: 0007
 Revises: 0006
 Create Date: 2026-12-15
 
-契约来源：DEVELOPMENT_SPEC v1.7 第 6.3、8.7、14.5 节。
+契约来源：DEVELOPMENT_SPEC v1.7/v1.8 第 6.3、8.7、14.5 节。
 
 要点：
 - `study_runs.request_json` 保存本次 Run 的 query/mode/anchor/scope；
   创建后不可改写（回放与 Trace 还原的事实来源）；
 - `study_messages` 只追加，`run_id` 可为空（会话开场系统消息），
   `run_id` 随 Run 删除置 NULL，消息本体保留；
-- 索引 `(session_id, created_at, id)` 支撑会话恢复时的稳定排序；
+- `ordinal` 为会话内单调递增整数（v1.8，D55），会话恢复按它排序，
+  不依赖秒级 `created_at` 或哈希 `id`；
+- 索引 `(session_id, ordinal)` 支撑会话恢复时的稳定排序；
 - 迁移只加列与表，不回填：M11 之前的会话没有消息，读取方按空列表处理。
 """
 
@@ -44,6 +46,7 @@ def upgrade() -> None:
             sa.ForeignKey("study_runs.id", ondelete="SET NULL"),
             nullable=True,
         ),
+        sa.Column("ordinal", sa.Integer(), nullable=False),
         sa.Column("role", sa.String(length=16), nullable=False),
         sa.Column("content_json", sa.JSON(), nullable=False),
         sa.Column("anchor_json", sa.JSON(), nullable=True),
@@ -61,7 +64,7 @@ def upgrade() -> None:
     op.create_index(
         "ix_study_messages_session_order",
         "study_messages",
-        ["session_id", "created_at", "id"],
+        ["session_id", "ordinal"],
     )
 
 
