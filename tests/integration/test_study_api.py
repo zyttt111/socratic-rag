@@ -200,6 +200,7 @@ def test_create_run_validation_errors_do_not_create_rows(api: TestClient):  # no
 
 
 def test_draft_run_completes_without_final_payload(api: TestClient):  # noqa: ANN001
+    """非结构化最终消息（非 StudyAnswer JSON）在 M13a 后保留未校验 draft。"""
     document_id = _import_ready(api, ENGLISH)["document_id"]
     anchor = _anchor_for(document_id)
     session = _create_session(api, document_id, anchor)
@@ -240,9 +241,13 @@ def test_draft_run_completes_without_final_payload(api: TestClient):  # noqa: AN
         "run.started",
         "model.started",
         "model.completed",
+        "answer.validation_failed",
         "run.completed",
     ]
-    assert [e["sequence"] for e in events] == [0, 1, 2, 3]
+    assert [e["sequence"] for e in events] == [0, 1, 2, 3, 4]
+    failure = events[3]["payload"]
+    assert failure["attempt"] == 0
+    assert "answer_not_json" in failure["errors"]
 
 
 def test_locate_run_over_api_collects_evidence_and_citations(api: TestClient):  # noqa: ANN001
@@ -570,9 +575,10 @@ def test_sse_replays_all_events_and_resumes_from_cursor(api: TestClient):  # noq
     full = api.get(f"/api/v1/study/runs/{created['run_id']}/events")
     assert full.status_code == 200
     frames = _parse_sse(full.text)
-    assert [f["id"] for f in frames] == ["0", "1", "2", "3"]
+    assert [f["id"] for f in frames] == ["0", "1", "2", "3", "4"]
     assert frames[0]["event"] == "run.started"
     assert frames[-1]["event"] == "run.completed"
+    assert frames[-2]["event"] == "answer.validation_failed"
     envelope = json.loads(frames[0]["data"])
     assert set(envelope) == {"run_id", "sequence", "event_type", "created_at", "payload"}
     assert envelope["sequence"] == 0
@@ -582,16 +588,16 @@ def test_sse_replays_all_events_and_resumes_from_cursor(api: TestClient):  # noq
         f"/api/v1/study/runs/{created['run_id']}/events", params={"after_sequence": 1}
     )
     resumed_ids = [f["id"] for f in _parse_sse(resumed.text)]
-    assert resumed_ids == ["2", "3"]
+    assert resumed_ids == ["2", "3", "4"]
 
     # Last-Event-ID 头优先于 after_sequence
     header_resumed = api.get(
         f"/api/v1/study/runs/{created['run_id']}/events",
         params={"after_sequence": 0},
-        headers={"Last-Event-ID": "2"},
+        headers={"Last-Event-ID": "3"},
     )
     header_ids = [f["id"] for f in _parse_sse(header_resumed.text)]
-    assert header_ids == ["3"]
+    assert header_ids == ["4"]
 
     missing = api.get("/api/v1/study/runs/run_missing/events")
     assert missing.status_code == 404

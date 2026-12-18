@@ -170,6 +170,7 @@ def _failed(
     usage: dict[str, int | float],
     details: dict | None = None,
     evidence: list[str] | None = None,
+    exhausted: set[str] | None = None,
 ) -> AgentLoopResult:
     return AgentLoopResult(
         status="failed",
@@ -178,14 +179,23 @@ def _failed(
         steps=steps,
         usage=usage,
         evidence_span_ids=list(evidence or []),
+        exhausted_strategies=sorted(exhausted or ()),
     )
 
 
 def _cancelled(
-    *, steps: int, usage: dict[str, int | float], evidence: list[str] | None = None
+    *,
+    steps: int,
+    usage: dict[str, int | float],
+    evidence: list[str] | None = None,
+    exhausted: set[str] | None = None,
 ) -> AgentLoopResult:
     return AgentLoopResult(
-        status="cancelled", steps=steps, usage=usage, evidence_span_ids=list(evidence or [])
+        status="cancelled",
+        steps=steps,
+        usage=usage,
+        evidence_span_ids=list(evidence or []),
+        exhausted_strategies=sorted(exhausted or ()),
     )
 
 
@@ -196,6 +206,7 @@ def _stop_for(
     usage: dict[str, int | float],
     tool: str,
     evidence: list[str] | None = None,
+    exhausted: set[str] | None = None,
 ) -> AgentLoopResult:
     if code in NEEDS_USER_INPUT:
         return AgentLoopResult(
@@ -205,8 +216,16 @@ def _stop_for(
             steps=steps,
             usage=usage,
             evidence_span_ids=list(evidence or []),
+            exhausted_strategies=sorted(exhausted or ()),
         )
-    return _failed(code, steps=steps, usage=usage, details={"tool": tool}, evidence=evidence)
+    return _failed(
+        code,
+        steps=steps,
+        usage=usage,
+        details={"tool": tool},
+        evidence=evidence,
+        exhausted=exhausted,
+    )
 
 
 class AgentLoop:
@@ -247,7 +266,7 @@ class AgentLoop:
     async def _run(self, request: AgentLoopRequest) -> AgentLoopResult:
         messages = build_initial_messages(request)
         consecutive_failures = 0
-        exhausted_strategies: set[str] = set()
+        exhausted_strategies: set[str] = set(request.exhausted_strategies)
         evidence_span_ids: list[str] = []
         usage: dict[str, int | float] = {}
         steps = 0
@@ -261,7 +280,9 @@ class AgentLoop:
 
         for step in range(self.settings.agent_max_steps):
             if self.cancel_token.cancelled:
-                return _cancelled(steps=steps, usage=usage, evidence=evidence_span_ids)
+                return _cancelled(
+                    steps=steps, usage=usage, evidence=evidence_span_ids, exhausted=exhausted_strategies
+                )
 
             self._emit("model.started", {"step": step})
             try:
@@ -269,7 +290,13 @@ class AgentLoop:
                     ModelRequest(messages=messages, tools=self.tools.schemas())
                 )
             except GatewayError as exc:
-                return _failed(exc.code, steps=steps, usage=usage, evidence=evidence_span_ids)
+                return _failed(
+                    exc.code,
+                    steps=steps,
+                    usage=usage,
+                    evidence=evidence_span_ids,
+                    exhausted=exhausted_strategies,
+                )
             self._emit(
                 "model.completed",
                 {"step": step, "usage": response.usage, "finish_reason": response.finish_reason},
@@ -278,7 +305,9 @@ class AgentLoop:
             steps = step + 1
 
             if self.cancel_token.cancelled:
-                return _cancelled(steps=steps, usage=usage, evidence=evidence_span_ids)
+                return _cancelled(
+                    steps=steps, usage=usage, evidence=evidence_span_ids, exhausted=exhausted_strategies
+                )
 
             if not response.tool_calls:
                 return AgentLoopResult(
@@ -287,6 +316,7 @@ class AgentLoop:
                     evidence_span_ids=evidence_span_ids,
                     steps=steps,
                     usage=usage,
+                    exhausted_strategies=sorted(exhausted_strategies),
                 )
 
             calls = _normalize_tool_calls(response, step)
@@ -315,10 +345,15 @@ class AgentLoop:
                     steps=steps,
                     usage=usage,
                     evidence=evidence_span_ids,
+                    exhausted=exhausted_strategies,
                 )
 
         return _failed(
-            "MAX_STEPS_EXCEEDED", steps=steps, usage=usage, evidence=evidence_span_ids
+            "MAX_STEPS_EXCEEDED",
+            steps=steps,
+            usage=usage,
+            evidence=evidence_span_ids,
+            exhausted=exhausted_strategies,
         )
 
     async def _run_calls(
@@ -341,6 +376,7 @@ class AgentLoop:
                         steps=steps,
                         usage=usage,
                         evidence=[*evidence_span_ids, *new_evidence],
+                        exhausted=exhausted_strategies,
                     ),
                     evidence_span_ids=tuple(new_evidence),
                 )
@@ -355,6 +391,7 @@ class AgentLoop:
                         usage=usage,
                         tool=name,
                         evidence=[*evidence_span_ids, *new_evidence],
+                        exhausted=exhausted_strategies,
                     ),
                     evidence_span_ids=tuple(new_evidence),
                 )
@@ -384,6 +421,7 @@ class AgentLoop:
                         steps=steps,
                         usage=usage,
                         evidence=[*evidence_span_ids, *new_evidence],
+                        exhausted=exhausted_strategies,
                     ),
                     evidence_span_ids=tuple(new_evidence),
                 )
@@ -395,6 +433,7 @@ class AgentLoop:
                         usage=usage,
                         tool=name,
                         evidence=[*evidence_span_ids, *new_evidence],
+                        exhausted=exhausted_strategies,
                     ),
                     evidence_span_ids=tuple(new_evidence),
                 )

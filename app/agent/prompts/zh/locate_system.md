@@ -17,3 +17,14 @@
 - 找到足够证据后，不再调用工具，直接给出定位结论：位置（章节/段落）、原文摘要、
   以及它与用户问题的关系。
 - 若检索无结果，直接说明未找到；不要更换多种措辞反复搜索同一种检索方式。
+
+最终输出格式（M13a，必须遵守）：
+
+- 找到足够证据后，最终一条消息必须是 `StudyAnswer` JSON 对象，不要输出 JSON 之外的文字；
+- 结构：`{"status": "answered" | "insufficient_evidence", "claims": [{"text": "...",
+  "claim_type": "textual_fact" | "commentator_view" | "ai_interpretation" | "open_question",
+  "frame": "per_author", "author_key": "<作者键>", "evidence_span_ids": ["span_x"]}],
+  "general_discussion": null, "discussion_mode": false, "unresolved_issues": []}`；
+- `evidence_span_ids` 只能填本次 Run 中 read_span 实际返回的 `span_id`；
+- `textual_fact` 必须引用原文 Span；`ai_interpretation` 只能引用证据解释，不得标成 `textual_fact`；
+- 无证据时 `status` 用 `insufficient_evidence`，`claims` 可以为空。

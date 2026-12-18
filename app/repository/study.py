@@ -17,7 +17,14 @@ from sqlalchemy.orm import Session
 from app.domain.enums import RUN_ERROR_CODES, RunStatus
 from app.domain.models import BookScope, ReadingAnchor
 from app.importers.base import short_digest
-from app.repository.models import AgentEvent, StudyMessage, StudyRun, StudySession
+from app.repository.models import (
+    AgentEvent,
+    Memory,
+    MemoryProposal,
+    StudyMessage,
+    StudyRun,
+    StudySession,
+)
 from app.services.errors import ServiceError
 
 TERMINAL_STATUSES: frozenset[str] = frozenset(
@@ -281,3 +288,90 @@ def recover_interrupted_runs() -> int:
             session.rollback()
             raise
     return count
+
+
+# ---------------------------------------------------------------------------
+# 记忆提案最小契约（M12，spec 11.7 / D69）
+# ---------------------------------------------------------------------------
+
+
+def get_memory_proposal(session: Session, proposal_id: str) -> MemoryProposal | None:
+
+    return session.get(MemoryProposal, proposal_id)
+
+
+def list_active_memories(session: Session, *, limit: int = 8) -> list[Memory]:
+    """只返回 active 记忆（pending/rejected/revoked 永不进入召回，CLAUDE.md 第 4 条）。"""
+
+    return list(
+        session.scalars(
+            select(Memory)
+            .where(Memory.status == "active")
+            .order_by(Memory.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+def upsert_memory_proposal(
+    session: Session,
+    *,
+    proposal_id: str,
+    run_id: str,
+    memory_type: str,
+    payload: dict,
+    evidence: list[str],
+) -> MemoryProposal:
+    """确定性 ID 的提案写入；已存在则返回同一行（重放幂等，D70）。"""
+
+    existing = session.get(MemoryProposal, proposal_id)
+    if existing is not None:
+        return existing
+    row = MemoryProposal(
+        id=proposal_id,
+        run_id=run_id,
+        memory_type=memory_type,
+        payload=payload,
+        evidence=evidence,
+        status="pending",
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def decide_memory_proposal(
+    session: Session,
+    proposal: MemoryProposal,
+    decision: str,
+    *,
+    payload: dict | None = None,
+) -> MemoryProposal:
+
+    proposal.status = decision
+    proposal.decided_at = _now()
+    if payload is not None:
+        proposal.payload = payload
+    session.flush()
+    return proposal
+
+
+def create_memory_from_proposal(session: Session, proposal: MemoryProposal) -> Memory:
+    """approve/edit_approve 的最小实现：创建 active 记忆（id=memory_{proposal_id}）。"""
+
+    memory_id = f"memory_{proposal.id}"
+    existing = session.get(Memory, memory_id)
+    if existing is not None:
+        return existing
+    payload = dict(proposal.payload or {})
+    payload["source_proposal_id"] = proposal.id
+    row = Memory(
+        id=memory_id,
+        memory_type=proposal.memory_type,
+        status="active",
+        payload=payload,
+        evidence=list(proposal.evidence or []),
+    )
+    session.add(row)
+    session.flush()
+    return row

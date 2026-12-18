@@ -83,6 +83,50 @@ class RunManager:
             self._pending.add(run_id)
         self._executor.submit(self._worker, run_id)
 
+    def submit_resume(self, run_id: str, resume_value: Any) -> None:
+        """恢复 awaiting_confirmation 的 Run（M12）：在同一 worker 上排队继续图执行。"""
+        with self._lock:
+            self._tokens[run_id] = CancellationToken()
+        self._executor.submit(self._resume_worker, run_id, resume_value)
+
+    def _resume_worker(self, run_id: str, resume_value: Any) -> None:
+        from app.repository import study as study_repo
+        from app.repository.db import get_session_factory
+        from app.services import study as study_service
+
+        token: CancellationToken | None = None
+        with self._lock:
+            token = self._tokens.get(run_id)
+            with get_session_factory()() as session:
+                run = study_repo.get_run(session, run_id)
+                if (
+                    run is None
+                    or run.status != RunStatus.RUNNING.value
+                    or token is None
+                    or token.cancelled
+                ):
+                    self._tokens.pop(run_id, None)
+                    return
+        try:
+            asyncio.run(
+                study_service.resume_graph_run(
+                    run_id,
+                    resume_value=resume_value,
+                    settings=self._settings,
+                    gateway=self.make_gateway(),
+                    token=token,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Run resume 异常", extra={"run_id": run_id})
+            try:
+                study_service.fail_run_unexpected(run_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("Run resume 收尾失败", extra={"run_id": run_id})
+        finally:
+            with self._lock:
+                self._tokens.pop(run_id, None)
+
     # ------------------------------------------------------------------ 取消
     def is_pending(self, run_id: str) -> bool:
         with self._lock:

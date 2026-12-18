@@ -127,6 +127,8 @@ class AgentLoopRequest(BaseModel):
     scope: BookScope = Field(default_factory=BookScope)
     history: list[dict[str, Any]] = Field(default_factory=list)
     session_id: str | None = None
+    # M12：图路径 refine 时传入的已试尽检索策略（9.6 门禁不得绕过）。
+    exhausted_strategies: list[str] = Field(default_factory=list)
 
 
 class AgentLoopResult(BaseModel):
@@ -140,6 +142,8 @@ class AgentLoopResult(BaseModel):
     steps: int = Field(default=0, ge=0)
     usage: dict[str, int | float] = Field(default_factory=dict)
     validated: Literal[False] = False
+    # M12：本次 Loop 已试尽的检索策略（exact/semantic），refine_retrieval 不得绕过。
+    exhausted_strategies: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_status(self) -> AgentLoopResult:

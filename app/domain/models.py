@@ -306,6 +306,7 @@ class StudyAnswer(BaseModel):
     status: AnswerStatus
     claims: list[Claim] = Field(default_factory=list)
     general_discussion: GeneralDiscussion | None = None
+    discussion_mode: bool = False
     teaching_prompt: str | None = None
     unresolved_issues: list[str] = Field(default_factory=list)
 

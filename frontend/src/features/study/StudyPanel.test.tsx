@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -134,7 +134,7 @@ describe("StudyPanel", () => {
         {
           method: "POST",
           path: "/api/v1/study/sessions",
-          handler: sessionPayload({ message_count: 2, active_run_id: null }),
+          handler: sessionPayload({ message_count: 3, active_run_id: null }),
         },
       ]),
       {
@@ -142,7 +142,7 @@ describe("StudyPanel", () => {
         path: `/api/v1/study/sessions/${SESSION_ID}/messages`,
         handler: {
           session_id: SESSION_ID,
-          total: 2,
+          total: 3,
           items: [
             {
               id: "m1",
@@ -168,6 +168,23 @@ describe("StudyPanel", () => {
               origin: "assistant",
               created_at: null,
             },
+            {
+              id: "m3",
+              session_id: SESSION_ID,
+              run_id: "run_old",
+              ordinal: 3,
+              role: "assistant",
+              content: {
+                text: "已校验回答",
+                validated: true,
+                draft: false,
+                answer_status: "answered",
+              },
+              anchor: null,
+              citations: [],
+              origin: "assistant",
+              created_at: null,
+            },
           ],
         },
       },
@@ -178,6 +195,9 @@ describe("StudyPanel", () => {
     expect(await screen.findByText("上一问")).toBeTruthy();
     expect(await screen.findByText("上一答")).toBeTruthy();
     expect(screen.getByText("未经 M13 校验")).toBeTruthy();
+    expect(await screen.findByText("已校验回答")).toBeTruthy();
+    expect(screen.getByText("已校验")).toBeTruthy();
+    expect(screen.getByText("AI 回答")).toBeTruthy();
   });
 
   it("sends a question, streams SSE events, dedupes by sequence and renders evidence", async () => {
@@ -417,5 +437,156 @@ describe("StudyPanel", () => {
     await waitFor(() => expect(mock.all("GET", `/api/v1/study/runs/${RUN_ID}`).length).toBeGreaterThan(0));
     expect(await screen.findByText("已完成。")).toBeTruthy();
     expect(screen.queryByText("正在思考…")).toBeNull();
+  });
+});
+
+describe("StudyPanel M12 中断卡", () => {
+  function runPayload(status: string, extra: Record<string, unknown> = {}) {
+    return {
+      id: RUN_ID,
+      session_id: SESSION_ID,
+      status,
+      request: null,
+      model_name: "fake",
+      prompt_version: "locate-x",
+      started_at: null,
+      ended_at: null,
+      error_code: null,
+      final_payload: null,
+      interrupt: null,
+      events_url: `/api/v1/study/runs/${RUN_ID}/events`,
+      created_at: null,
+      updated_at: null,
+      ...extra,
+    };
+  }
+
+  function routesWithInterrupt(interrupt: Record<string, unknown>, resumeHandler: Route["handler"]) {
+    let routes = baseRoutes();
+    routes = replaceRoute(routes, {
+      method: "POST",
+      path: "/api/v1/study/sessions",
+      handler: sessionPayload({ active_run_id: RUN_ID }),
+    });
+    routes = replaceRoute(routes, {
+      method: "GET",
+      path: `/api/v1/study/runs/${RUN_ID}`,
+      handler: runPayload("awaiting_confirmation", { interrupt }),
+    });
+    routes = replaceRoute(routes, {
+      method: "POST",
+      path: `/api/v1/study/runs/${RUN_ID}/resume`,
+      handler: resumeHandler,
+    });
+    return routes;
+  }
+
+  it("renders ask_user clarification card and submits select resume", async () => {
+    const interrupt = {
+      kind: "ask_user",
+      proposal_id: null,
+      candidates: [
+        {
+          work_id: "work_1",
+          work_title: "理想国",
+          document_id: DOC,
+          section_id: "s1",
+          block_id: "b1",
+          section_path: ["第七卷"],
+        },
+      ],
+      missing: ["section_id"],
+      prompt: "请选择要使用的阅读位置。",
+    };
+    const routes = routesWithInterrupt(interrupt, () => runPayload("running"));
+    const mock = installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+
+    expect(await screen.findByRole("region", { name: "澄清卡" })).toBeTruthy();
+    const card = screen.getByRole("region", { name: "澄清卡" });
+    expect(within(card).getByText(/理想国/)).toBeTruthy();
+    await userEvent.setup().click(within(card).getByRole("button", { name: /理想国/ }));
+    await waitFor(() => expect(mock.to("POST", `/api/v1/study/runs/${RUN_ID}/resume`)).toBeDefined());
+    expect(mock.to("POST", `/api/v1/study/runs/${RUN_ID}/resume`)?.body).toEqual({
+      decision: "select",
+      selected_choice: "b1",
+    });
+  });
+
+  it("renders await_confirmation card and submits approve, edit_approve and reject", async () => {
+    const interrupt = {
+      kind: "await_confirmation",
+      proposal_id: "proposal_run_test_1",
+      candidates: [],
+      missing: [],
+      prompt: "请确认是否保存该记忆提案。",
+    };
+    const routes = routesWithInterrupt(interrupt, () =>
+      runPayload("awaiting_confirmation", { interrupt }),
+    );
+    const mock = installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+
+    expect(await screen.findByRole("region", { name: "确认卡" })).toBeTruthy();
+    expect(screen.getByText(/proposal_run_test_1/)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "批准" }));
+    await waitFor(() => expect(mock.to("POST", `/api/v1/study/runs/${RUN_ID}/resume`)).toBeDefined());
+    expect(mock.to("POST", `/api/v1/study/runs/${RUN_ID}/resume`)?.body).toEqual({
+      decision: "approve",
+      proposal_id: "proposal_run_test_1",
+    });
+
+    await user.click(screen.getByRole("button", { name: "编辑后批准" }));
+    await waitFor(() =>
+      expect(mock.all("POST", `/api/v1/study/runs/${RUN_ID}/resume`).length).toBe(2),
+    );
+    expect(mock.all("POST", `/api/v1/study/runs/${RUN_ID}/resume`)[1].body).toEqual({
+      decision: "edit_approve",
+      proposal_id: "proposal_run_test_1",
+      edited_payload: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: "拒绝" }));
+    await waitFor(() =>
+      expect(mock.all("POST", `/api/v1/study/runs/${RUN_ID}/resume`).length).toBe(3),
+    );
+    expect(mock.all("POST", `/api/v1/study/runs/${RUN_ID}/resume`)[2].body).toEqual({
+      decision: "reject",
+      proposal_id: "proposal_run_test_1",
+    });
+  });
+
+  it("keeps the card and shows error when resume returns 422", async () => {
+    const interrupt = {
+      kind: "ask_user",
+      proposal_id: null,
+      candidates: [
+        { document_id: DOC, section_id: "s1", block_id: "b1", work_title: "理想国", section_path: [] },
+      ],
+      missing: [],
+      prompt: "请选择要使用的阅读位置。",
+    };
+    const routes = routesWithInterrupt(interrupt, {
+      status: 422,
+      body: {
+        error: {
+          code: "INVALID_ARGUMENTS",
+          message: "selected_choice 不在候选列表中。",
+          request_id: "req_test",
+          details: { reason: "invalid_decision" },
+        },
+      },
+    });
+    installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    expect(await screen.findByRole("region", { name: "澄清卡" })).toBeTruthy();
+    const card = screen.getByRole("region", { name: "澄清卡" });
+    await userEvent.setup().click(within(card).getByRole("button", { name: /理想国/ }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "澄清卡" })).toBeTruthy();
   });
 });

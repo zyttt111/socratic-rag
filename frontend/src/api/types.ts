@@ -449,9 +449,27 @@ export interface StudyRun {
   ended_at: string | null;
   error_code: string | null;
   final_payload: Record<string, unknown> | null;
+  interrupt: StudyInterrupt | null;
   events_url: string;
   created_at: string | null;
   updated_at: string | null;
+}
+
+export interface StudyInterruptCandidate {
+  work_id?: string | null;
+  work_title?: string | null;
+  document_id?: string | null;
+  section_id?: string | null;
+  block_id?: string | null;
+  section_path?: string[];
+}
+
+export interface StudyInterrupt {
+  kind: "ask_user" | "await_confirmation";
+  proposal_id: string | null;
+  candidates: StudyInterruptCandidate[];
+  missing: string[];
+  prompt: string;
 }
 
 export interface StudyRunCreated {

@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     # M12 图使用；v1.7 spec 18.1 定义，留空时落在 APP_DATA_DIR 下。
     checkpoint_path: Path | None = None
     graph_trace_path: Path | None = None
+    # M12 图路径开关（spec 18.1，v1.9）：false 走 M11 直接 Loop；true 走 LangGraph 图。
+    study_graph_enabled: bool = False
 
     @property
     def database_url(self) -> str:

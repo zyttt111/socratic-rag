@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.8（2026-12-16）  
+> 文档状态：开发基线 v1.11（2026-12-18）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -22,6 +22,12 @@
 **v1.7 变更（2026-12-15，M11/图准备）**：落定 Run 执行与恢复契约——新增 `RUN_INTERRUPTED` 错误码（9.4）；`study_runs` 增加 `request_json`，新增 `study_messages`（6.3、8.7、14.5）；明确 Run 执行器所有权、取消与启动恢复语义（8.7、14.5）；新增 `POST /study/runs/{id}/resume` 与显式 `run.resumed` 事件（14.5、9.7）；LangGraph checkpoint（`thread_id=run_id`）、节点幂等与节点事件只进 `/trace`、不进 SSE（11、16.1）；新增 `CHECKPOINT_PATH`／`GRAPH_TRACE_PATH` 配置（18.1）；`memories`／`memory_proposals` 明确计划中的 `scope_work_id`／`scope_document_id`／`source_note_id`（6.3，迁移 0008）。同时修正代码缺陷：历史消息重复注入、语义检索误用 FTS 单字规则、取消结果丢失本批证据（A.11）。`compare` 保持 P0 完整形态。
 
 **v1.8 变更（2026-12-16，M11）**：落定 Study API/SSE 与前端会话契约——`study_messages` 增加 `ordinal`（会话内单调递增排序键，替代秒级 `created_at` + 哈希 id 排序，迁移 0007 修订）；状态机新增 `awaiting_confirmation → running`（`resume` 使用，`failed(RUN_INTERRUPTED)` 仍为不可恢复终态，`resumed_from="interrupted"` 留给 M12）；M11 落库口径（`draft` 只写 `study_messages` 且 `validated:false`，`final_payload=null`；`needs_user_input` 写 12.1 形状 `final_payload`；`failed`／`cancelled` 写 system 消息并保留已收集证据）；`evidence.collected` 由执行器在终态前发出；新增 API 层错误码 `SESSION_NOT_FOUND`／`RUN_NOT_FOUND`（9.4）；会话键 `(document_id, mode)` 确定性派生且创建幂等、会话响应带 `active_run_id`；`POST /study/runs` 校验（未配置模型 409 `PROVIDER_UNAVAILABLE`、非 `locate` 模式 422）、202 响应形状；SSE 帧格式与 `Last-Event-ID` 优先规则；`resume` 请求体新增 `selected_choice`，M11 仅实现 `decision=reject` 占位语义；`general-discussion` 在 M13b/M14 前返回 422 占位。决策记录见附录 A.12。
+
+**v1.9 变更（2026-12-18，M12 设计冻结）**：落定 LangGraph Study Graph 与 Checkpoint 的实现契约——图路径由 `STUDY_GRAPH_ENABLED` 显式切换（默认 `false`，M11 直接 Loop 行为不变）；M12 依赖 M13a（`validate_answer`／`repair_answer` 与 `final_payload` 写入）先行；澄清中断 `ask_user` 与确认中断 `await_confirmation` 统一落 `awaiting_confirmation` 状态并在 `StudyRunView` 暴露 `interrupt` 结构，`decision=select` 按 `selected_choice` 恢复，`approve`／`edit_approve` 做最小记忆提案状态推进（完整记忆 API 仍归 M15）；`failed(RUN_INTERRUPTED)` 保持不可恢复终态，`resumed_from="interrupted"` 仅保留为事件枚举值、M12 不产生；补齐 9.7 事件 payload 契约与 16.1 `graph_trace.jsonl` 字段定义；新增 `STUDY_GRAPH_ENABLED` 配置与 D64–D73 决策。详见 `docs/M12_LANGGRAPH_STUDY_GRAPH_DESIGN.md`。
+
+**v1.10 变更（2026-12-18，M12 设计冻结补遗）**：明确记忆提案最小契约与 `load_learner_context` 的 M12 范围（仅返回已批准记忆的最小字段、未批准不召回）、`evidence_gate` 的 `compare` 覆盖判定、`refine_retrieval` 一次上限，以及前端 `awaiting_confirmation` 澄清卡／确认卡的交互契约（15.6.1）。
+
+**v1.11 变更（2026-12-18，M13a 确定性回答校验）**：落定 `StudyAnswer` 校验规则、`answer_blocks` 与 `final_payload.citations` 形状、直接 Loop 路径的校验接入与失败语义——`validate_answer` 返回结构化 `ValidationError`（`fixable` 区分可修复/不可修复，对应 11.4）；未知 Span（库中不存在）与哈希错误不可修复，库内存在但不在本 Run 白名单的 Span 可修复；`final_payload.citations` 由 CitationRenderer 输出 12.2 形状 `Citation`（`study_messages.citations_json` 仍为 `EvidenceItem`）；`answer_blocks` 为带 `claim_id`/`citation_ids` 的 Claim 列表；直接 Loop 路径在 `draft` 终态尝试解析并校验最终消息，通过则写 `final_payload`、写 `validated:true` 消息并发 `answer.ready`，失败则保留未校验 draft 并发 `answer.validation_failed`；`locate` system prompt 要求最终消息为 StudyAnswer JSON。详见 11.10、12.1、8.7 与附录 A.14（D74–D79）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -1227,7 +1233,11 @@ v1.1 跨作者补充规则：
 **消息内容（M11，v1.8）**：
 
 - 用户消息：`role=user`，`origin=user`，`content_json={"text": query}`，`anchor_json` 为本次 Anchor；
-- `draft` 回答：`role=assistant`，`origin=assistant`，
+- 校验通过的回答（M13a，v1.11）：`role=assistant`，`origin=assistant`，
+  `content_json={"text": <answer_blocks 文本拼接>, "validated": true, "draft": false,
+  "answer_status": ..., "evidence_span_ids": [...], "claim_count": n}`，
+  `citations_json` 为被引用 Span 的 `EvidenceItem` 列表；`study_runs.final_payload` 写入 12.1 形状；
+- `draft` 回答（未通过校验或非结构化文本）：`role=assistant`，`origin=assistant`，
   `content_json={"text": message.content, "validated": false, "draft": true, "evidence_span_ids": [...]}`，
   `citations_json` 为 `EvidenceItem` 列表（由 `build_evidence_packet` 组装；当前尚无 Span 时为空）；
   **不得写入 `final_payload`**（`final_payload` 留到 M13 校验通过后写入，8.7 上表）；
@@ -1237,9 +1247,12 @@ v1.1 跨作者补充规则：
   `content_json={"status": "failed|cancelled", "error_code": ..., "message": ..., "evidence_span_ids": [...]}`，
   `citations_json` 保留已收集证据卡片（D53：取消/失败不丢弃已收集证据）。
 
-**终态事件（M11，v1.8）**：执行器在写入终态前，若有 `evidence_span_ids` 则先发一条
-`evidence.collected`（`payload={"span_ids": [...], "count": n}`），再发对应终态事件
-`run.completed`／`run.failed`／`run.cancelled`（payload 带 `status`，失败时带 `error_code`）。
+**终态事件（M11，v1.8；M13a 补充，v1.11）**：执行器在写入终态前，若有 `evidence_span_ids`
+则先发一条 `evidence.collected`（`payload={"span_ids": [...], "count": n}`）。直接 Loop
+路径的 `draft` 结果在终态前尝试校验：通过则先发 `answer.ready`，再发 `run.completed`
+（payload 带 `status`、`answer_status`、`validated=true`）；校验失败则先发
+`answer.validation_failed`，再发 `run.completed`（`validated=false`，M11 草稿形状）。
+`failed` 带 `error_code`；`cancelled` 只发 `run.cancelled`。
 
 **执行所有权（M11）**：`pending → running → …` 的推进由 Run 执行器（`app/harness/run_manager.py`）负责；Agent Loop 只返回 `AgentLoopResult`，不推进状态（D43 的延续）。执行器只允许单 Run 单线程；一个 Run 结束时必须写终态与 `study_messages`。
 
@@ -1258,16 +1271,15 @@ pending → running → awaiting_confirmation → completed | cancelled
 awaiting_confirmation → running                 （v1.8：显式 resume 后继续执行）
 ```
 
-- `awaiting_confirmation` 仅用于记忆提案等待用户确认（M15 起使用）；`awaiting_confirmation → running`
-  只由 `POST /study/runs/{id}/resume` 触发（v1.8）。M11 的占位实现只处理 `decision=reject`
-  （转 `running` 发 `run.resumed` 后立即 `completed`），`approve`／`edit_approve`／`select`
-  等图能力（M12）接入后返回 422 `INVALID_ARGUMENTS`（`details.reason="graph_not_available"`）。
-
-- `awaiting_confirmation` 仅用于记忆提案等待用户确认（M15 起使用）；M9 只允许创建该状态但
-  不推进，便于测试状态机而不提前实现业务。
+- `awaiting_confirmation` 表示 Run 在等待用户显式输入后才能继续，有且只有两类来源（v1.9）：
+  `ask_user`（`CONTEXT_REQUIRED`／多候选消歧，`resume` 用 `decision=select` +
+  `selected_choice`）与 `await_confirmation`（记忆提案待确认，`resume` 用 `approve`／
+  `edit_approve`／`reject`）。状态机不新增取值，区分信息见 `StudyRunView.interrupt`（11.7）。
+  `awaiting_confirmation → running` 只由 `POST /study/runs/{id}/resume` 触发（v1.8）。
+  M11 占位只实现 `decision=reject`；M12 起实现 `approve`／`edit_approve`／`select`（11.7）。
+- `failed(RUN_INTERRUPTED)` 仍是不可恢复终态，不提供同 `run_id` 恢复；`run.resumed` 的
+  `resumed_from="interrupted"` 仅保留为事件枚举值，M12 不产生（D56 不变，D66）。
 - 终态（`completed`／`failed`／`cancelled`）不可再转移；重复到达终态是错误，不静默覆盖。
-  `failed(RUN_INTERRUPTED)` 同样是终态，不提供同 `run_id` 恢复；`run.resumed` 的
-  `resumed_from="interrupted"` 留给 M12 图 checkpoint 恢复语义。
 - `failed` 必须记录 `error_code`（来自 9.4 错误码表）；`completed` 可带 `final_payload`。
 - `started_at` 在进入 `running` 时写入，`ended_at` 在任意终态写入。
 - Run 的 `model_name`／`prompt_version` 在创建时写入，用于 Trace 还原（16.1）。
@@ -1512,7 +1524,7 @@ async def run_agent(request, model, tools, events, cancel_token):
 | 触发 | M10 结果 | Run 错误码 / 状态 |
 |---|---|---|
 | 用户取消（模型调用前、工具批后、模型返回后都检查） | `status=cancelled` | M11 置 `cancelled` |
-| 工具返回 `CONTEXT_REQUIRED` | `status=needs_user_input` | M11 置 `completed`（`final_payload.status=needs_user_input`） |
+| 工具返回 `CONTEXT_REQUIRED` | `status=needs_user_input`（直接 Loop）；图路径 `resolve_context` 无法确定时走 `ask_user` 中断（11.7） | 直接 Loop 置 `completed`（`final_payload.status=needs_user_input`）；图路径置 `awaiting_confirmation` |
 | 工具返回 `NO_EVIDENCE`（任何不可重试的搜索失败都视为“这一路已试尽”） | `status=needs_user_input` | 同上 |
 | 工具返回 `SPAN_INTEGRITY_ERROR` / `INVALID_ARGUMENTS` / `PERMISSION_DENIED` | `status=failed`，`error_code=该码` | M11 置 `failed` |
 | 工具返回 `CANCELLED` | `status=cancelled` | M11 置 `cancelled` |
@@ -1856,11 +1868,16 @@ Anchor 的 Block 不属于 `document_id` 或不存在 → `BLOCK_NOT_FOUND`。
 
 **checkpoint 契约**：`thread_id = run_id`；checkpointer 存于 `CHECKPOINT_PATH`（默认 `data/checkpoints.db`），与 `app.db` 分离，删除后不影响原文、事件与记忆。checkpoint 只保存图状态（`StudyState`），不保存原文切片；Span 仍只以 `span_id` 形式出现在状态里。
 
-**中断与恢复**：图在两类节点中断——`ask_user`（`CONTEXT_REQUIRED`／多候选）与 `await_confirmation`（记忆提案）。恢复只允许通过 `POST /study/runs/{id}/resume`（显式），且必须在同一 `run_id`、同一 `thread_id` 上继续。恢复前 Run 必须处于 `awaiting_confirmation`，否则返回 `INVALID_ARGUMENTS`。
+**中断与恢复**：图在两类节点中断——`ask_user`（`CONTEXT_REQUIRED`／多候选）与 `await_confirmation`（记忆提案）。恢复只允许通过 `POST /study/runs/{id}/resume`（显式），且必须在同一 `run_id`、同一 `thread_id` 上继续。两类中断**统一以 `study_runs.status=awaiting_confirmation` 落库**（状态机不新增取值）；具体是哪种中断、候选列表与提案 ID 由 Run 视图的 `interrupt` 字段（11.7）与 `run.awaiting_confirmation` 事件 payload 表达。恢复前 Run 必须处于 `awaiting_confirmation`，否则返回 `INVALID_ARGUMENTS`。
 
 **节点幂等**：LangGraph 恢复时会从头重放已执行节点。所有节点都必须幂等：读取类节点天然幂等；写类节点（记忆提案）必须使用确定性 ID（`proposal_{run_id}_{n}`），恢复重放返回同一行，不新建。事件写入由执行器按 `run_id + sequence` 去重（8.7）。
 
 **与直接 Loop 等价**：同一 `FakeModelGateway` 脚本下，图路径与直接 Loop 路径的最终 `final_payload`、证据集合、`answer.ready`／`run.*` 事件语义必须一致；图特有的节点事件只进 trace。这是 M12 的验收口径。
+
+**路径开关（v1.9）**：`STUDY_GRAPH_ENABLED`（默认 `false`）为 `false` 时 `RunManager` 走 M11 的
+直接 Loop 路径，行为不变；为 `true` 时走 LangGraph 图路径。两条路径共享同一
+`execute_run` 编排与终态落库，只是执行器不同（`AgentLoop` 或 `StudyGraph`）。
+等价性测试在测试内注入开关值，不依赖全局配置。
 
 ### 11.1 StudyState
 
@@ -1955,6 +1972,260 @@ START
 
 这些情况必须补充真实检索或明确拒答。
 
+### 11.5 图路径执行契约（M12，v1.9）
+
+**前置**：M12 依赖 M13a 确定性回答校验（`app/agent/output.py` 的 `validate_answer` 与
+`study_runs.final_payload` 写入）。M13a 未完成时，图路径的 `validate_answer`／`repair_answer`
+节点没有可调用的确定性校验，**M12 不得先于 M13a 编码**；两者可在同一分支顺序提交。
+
+**节点清单与职责**（与 11.2 的边一一对应）：
+
+| 节点 | 输入 | 输出（写入 `StudyState`） | 副作用 | 失败/降级 |
+|---|---|---|---|---|
+| `classify_intent` | `user_query`、`mode`、`client_context` | `intent`（`locate`／`close_read`／`socratic`／`compare`／`general_discussion_request`） | 无；规则优先，规则无法判断时调用 `fast` 模型（`model_role="fast"`） | 模型失败 → 回退 `mode`，不阻断 |
+| `resolve_context` | `anchor`、`scope`、`session_id` | `anchor`、`scope`、`context_candidates` | 无；调用 `resolve_reading_context` | 无法确定 → `ask_user` 中断（`context` 类） |
+| `load_learner_context` | `scope`、`session_id` | `learner_context` | 无；M12 只读取已确认记忆的占位（M15 前返回空 dict，不报错） | 读取失败 → 空 dict，写 trace |
+| `resolve_scope` | `scope`、`requested_authors` | `scope`、`requested_authors`、`missing_authors` | 无；不猜测作者 | 点名作者全缺失 → `missing_authors` 非空，不阻断其他作者 |
+| `run_agent_loop` | `anchor`、`scope`、`user_query`、`history` | `agent_draft`、`evidence`、`loop_usage`、`loop_steps` | 经 `AgentLoop` 发 `model.*`／`tool.*` 事件 | 沿用 9.6 停止表；`cancelled`／`failed`／`needs_user_input` 原样作为图结果 |
+| `collect_evidence` | `evidence`（`span_id` 列表） | `evidence_packets`（`EvidencePacket` 列表） | 无；调用 `build_evidence_packet`，**只接受既有 Span** | 未知 Span → `SPAN_INTEGRITY_ERROR` 立即终止，不重试 |
+| `evidence_gate` | `evidence_packets`、`scope` | `gate_result`（`has_evidence`／`retryable`／`missing_authors`） | 无；确定性代码，不由模型宣布“足够” | 见 11.6 |
+| `refine_retrieval` | `gate_result`、`exhausted_strategies` | `exhausted_strategies`、`refine_count` | 无；构造补充检索指令，**不得绕过 9.6 的已试尽集合**；`refine_count ≥ 1` 即停止 | 已试尽 → `insufficient_evidence` |
+| `draft_structured_answer` | `evidence_packets`、`user_query`、`mode` | `answer`（`StudyAnswer` 草稿） | 调用模型（`response_schema` 由 M13a 提供） | 结构非法 → 记 `validation_errors`，进入 `repair_answer` |
+| `validate_answer` | `answer`、`evidence_packets`、`mode` | `validation_errors` | 无；调用 M13a `validate_answer` | 见 11.4 |
+| `repair_answer` | `answer`、`validation_errors` | `answer`（修订后）、`retry_count+1` | 调用模型修复；不绕过不可修复项 | `retry_count ≥ AGENT_MAX_REPAIR_ATTEMPTS` → `failed_or_abstain` |
+| `apply_teaching_policy` | `answer`、`mode`、`hint_level`、`discussion_mode` | `teaching`、`hint_level`、`final_payload` | 无；M12 只落 `locate` 策略；其他模式属 M14 | 模式未接入 → `INVALID_ARGUMENTS`（`mode_not_available`） |
+| `maybe_propose_memory` | `user_query`、`answer`、`learner_context` | `memory_proposal_ids` | 写 `memory_proposals`（确定性 ID `proposal_{run_id}_{n}`）；见 11.7 | 已存在同 ID → 返回同一行，不新建 |
+| `checkpoint` | 全状态 | 无 | LangGraph checkpointer 写 `CHECKPOINT_PATH` | 写失败 → 记 `graph.node.error` trace；不阻断终态 |
+| `ask_user` | `context_candidates`／`missing` | `interrupt`（`kind="ask_user"`） | 图中断；`run.awaiting_confirmation` 事件 | 恢复走 `resume` + `decision=select` |
+| `insufficient_evidence` | `gate_result`、`scope` | `final_payload`（`status=insufficient_evidence`） | 无 | 终止 |
+| `failed_or_abstain` | `validation_errors` | `final_payload`／`error_code` | 无 | 终止 |
+
+**状态字段补充（v1.9，在 11.1 基础上新增）**：
+
+```python
+intent: str
+context_candidates: list[dict]       # AnchorCandidate 的 JSON，不含原文
+missing_authors: list[str]
+evidence_packets: list[dict]         # EvidencePacket 的 JSON（含 span_id，不缓存原文切片以外的新文本）
+gate_result: dict
+exhausted_strategies: list[str]
+refine_count: int
+loop_usage: dict[str, int | float]
+loop_steps: int
+interrupt: dict | None               # 11.7 的中断描述（kind / proposal_id / candidates / missing）
+```
+
+状态中仍**不得保存** Block 原文或 Span 切片；`evidence_packets` 中的 `EvidenceItem.exact_text`
+在终态组装时由服务层按 `span_id` 重新切取，不从 checkpoint 恢复。
+
+**节点幂等**：checkpointer 在节点边界保存状态，恢复从最近 checkpoint 继续；未落入 checkpoint
+的节点可能重放。所有写类节点必须按确定性键（记忆提案 `proposal_{run_id}_{n}`、消息
+`message_id`）幂等返回；对外事件由 `EventEmitter` 的 `(run_id, sequence)` 唯一约束与
+`dedupe_key`（11.9）共同保证重放不追加重复事件。
+
+### 11.6 `evidence_gate` 与 `refine_retrieval` 规则（v1.9）
+
+`evidence_gate` 是确定性代码，输入 `evidence_packets` 与 `scope`：
+
+1. **单书／会话模式**：`has_evidence = any(item.span_id for packet in evidence_packets for group in packet.groups for item in group.items)`。
+2. **`compare` 模式**：按 `author_key` 检查 `coverage=found` 的作者是否各有 ≥1 条证据；至少一位
+   作者有证据即 `has_evidence=true`，缺失作者进入 `missing_authors`，不阻断其他作者。
+3. **可重试**：`has_evidence=false` 且 `refine_count < 1` 且仍存在未试尽的检索策略（9.6 的
+   `exhausted_strategies` 之外）→ 进入 `refine_retrieval`；否则 → `insufficient_evidence`。
+4. `refine_retrieval` 只调整下一轮检索的查询词/策略并回到 `run_agent_loop`；`refine_count`
+   每次 +1，**最多一次**；不得绕过 `exhausted_strategies`（9.6）。
+5. `evidence_gate` 不调用模型，不接受模型“证据足够”的声明。
+
+### 11.7 中断、resume 与 `StudyRunView.interrupt`（v1.9）
+
+**统一状态**：两类中断（`ask_user`、`await_confirmation`）都把 Run 置为
+`awaiting_confirmation`；`study_runs` 不新增状态取值。区分信息放在：
+
+- `StudyRunView.interrupt`（新可选字段，`awaiting_confirmation` 时非空，其余为 `null`）：
+
+```json
+{
+  "kind": "ask_user" | "await_confirmation",
+  "proposal_id": "proposal_run_x_1",
+  "candidates": [
+    {"document_id": "doc_x", "section_id": "sec_x", "block_id": "blk_x", "work_title": "理想国", "section_path": ["第七卷"]}
+  ],
+  "missing": ["anchor"],
+  "prompt": "请选择要使用的阅读位置。"
+}
+```
+
+- `run.awaiting_confirmation` 事件 payload：`{"kind": ..., "proposal_id": ..., "candidates": [...], "missing": [...]}`；
+- `memory.proposed` 事件 payload：`{"proposal_id": ..., "memory_type": ..., "status": "pending"}`。
+
+`candidates` 只含定位信息（`AnchorCandidate` 字段），**不含原文**；`prompt` 是固定中文提示，
+不来自模型自由生成。
+
+**`resume` 语义（M12 实现，替换 14.5 的 M11 占位）**：
+
+| 当前中断 | `decision` | 行为 |
+|---|---|---|
+| `ask_user` | `select`（`selected_choice` 必填，匹配 `candidates` 的 `block_id` 或 `document_id`） | `awaiting_confirmation → running`，发 `run.resumed`，把选中的 Anchor 写回 `StudyState`，从 `resolve_context` 之后继续 |
+| `ask_user` | 其它 | 422 `INVALID_ARGUMENTS`（`details.reason="invalid_decision"`） |
+| `await_confirmation` | `reject` | 标记提案 `rejected`（若提案行存在），发 `run.resumed`，随后 `completed`（`final_payload.warnings` 含拒绝说明） |
+| `await_confirmation` | `approve` | 提案置 `approved` 并创建 `memories(active)`（最小实现；完整记忆 API 归 M15），发 `run.resumed`，随后 `completed` |
+| `await_confirmation` | `edit_approve`（`edited_payload` 必填） | 用 `edited_payload` 更新提案 `payload` 后置 `approved` 并创建 `memories(active)`，发 `run.resumed`，随后 `completed` |
+| `await_confirmation` | `select` | 422 `INVALID_ARGUMENTS`（`details.reason="invalid_decision"`） |
+
+- 重复 `resume` 同一已恢复的 Run 幂等返回当前状态，不重复发事件、不重复写提案/记忆；
+- 恢复后事件从已有最大 `sequence + 1` 继续；
+- `proposal_id` 与 Run 当前 `interrupt.proposal_id` 不一致 → 422 `INVALID_ARGUMENTS`
+  （`details.reason="proposal_mismatch"`），不改变状态、不发事件；
+- `approve`/`edit_approve` 写入的 `memories` 必须带 `source_proposal_id`（M15 迁移 0008 之前
+  以 `payload_json.source_proposal_id` 记录，迁移 0008 后为显式列）；
+- 非 `awaiting_confirmation` 的 Run 调用 `resume` → 422 `INVALID_ARGUMENTS`（沿用 M11）。
+
+**记忆提案最小契约（M12 范围）**：
+
+- 写 `memory_proposals` 行：`id = proposal_{run_id}_{n}`（`n` 从 1 递增，确定性），
+  `run_id`、`memory_type`（`concept_card`／`misconception`／`open_question`）、`payload`、
+  `evidence`（`span_id` 列表，必须在本次 `evidence_packets` 白名单内）、`status=pending`；
+- 只有 `maybe_propose_memory` 触发（用户明确要求保存或教学策略建议）；`locate` 的 M12 实现
+  默认不触发，仅当 `user_query` 显式包含保存意图时写入；
+- 提案是唯一允许的写入形态；**未批准提案不得进入 `load_learner_context` 的召回**；
+- 完整记忆状态机（修订、撤销、按书过滤、`get_learner_memory` 工具）属 M15。
+
+**`resumed_from="interrupted"`**：保持 D56——`failed(RUN_INTERRUPTED)` 是不可恢复终态，
+M12 **不产生** `resumed_from="interrupted"`；9.7 的枚举值保留以备将来若引入可恢复 checkpoint
+语义时使用，但当前实现与测试不得依赖它。
+
+### 11.8 `graph_trace.jsonl` 事件字段（v1.9）
+
+`GRAPH_TRACE_PATH` 每行一个 JSON 对象（UTF-8，追加写；写失败只记日志，不影响 Run）：
+
+```json
+{
+  "run_id": "run_x",
+  "session_id": "session_x",
+  "node": "evidence_gate",
+  "event": "graph.node.start | graph.node.end | graph.node.error | graph.node.interrupt | graph.node.resume",
+  "attempt": 0,
+  "status": "ok | error | interrupted",
+  "elapsed_ms": 12,
+  "error_code": null,
+  "created_at": "2026-12-18T00:00:00Z"
+}
+```
+
+- 只记录节点名、耗时与状态摘要；**不记录**原文、Span 文本、模型输出或密钥；
+- `graph.node.*` 永不写入 `agent_events`，也不进入 SSE；`/trace` 只按 `run_id` 合并读取
+  （M11 已实现 `trace_for_run`）；
+- 节点事件由图节点包装器发出（`app/agent/study_graph.py` 的 trace helper），不改变 `EventEmitter`。
+
+### 11.9 事件 payload 契约补充（v1.9）
+
+9.7 已列出事件名；M12 落定以下 payload 形状（未列字段可附加，但不得改名）：
+
+| 事件 | 触发方 | payload（最小必填） |
+|---|---|---|
+| `answer.validation_failed` | 图（`validate_answer`） | `{"attempt": 1, "errors": ["unknown_span", ...]}` |
+| `answer.ready` | 图（`apply_teaching_policy` 后） | `{"status": "answered|insufficient_evidence", "answer_status": ..., "validated": true, "citation_count": n}` |
+| `memory.proposed` | 图（`maybe_propose_memory`） | `{"proposal_id": "proposal_run_x_1", "memory_type": "concept_card", "status": "pending"}` |
+| `run.awaiting_confirmation` | 图（中断时） | `{"kind": "ask_user|await_confirmation", "proposal_id": ..., "candidates": [...], "missing": [...]}` |
+| `run.resumed` | 执行器/服务（`resume` 端点） | `{"resumed_from": "awaiting_confirmation", "decision": "approve|reject|edit_approve|select", "proposal_id": ...}` |
+| `run.completed` | 执行器（终态） | `{"status": "completed", "answer_status": ..., "validated": true}`（图路径；直接 Loop 路径保持 M11 的 `validated: false` 草稿形状） |
+
+`evidence.collected` 仍由执行器在终态前发出（M11 口径，D60）；图路径不得重复发。
+
+**重放去重（`dedupe_key`）**：上述图事件（`answer.validation_failed`／`answer.ready`／
+`memory.proposed`／`run.awaiting_confirmation`）在 payload 中携带 `dedupe_key`
+（如 `memory.proposed:proposal_run_x_1`、`answer.ready:attempt_0`）。`EventEmitter.emit`
+接受可选 `dedupe_key`：若同 `run_id` 已有同 `dedupe_key` 的事件，返回既有事件、不分配新
+`sequence`。`model.*`／`tool.*` 由 `AgentLoop` 在 `run_agent_loop` 节点内发出，节点重放时
+同样经 `dedupe_key`（如 `model.completed:step_2`）去重。该字段只存在于事件 payload 内部，
+不新增 `agent_events` 列。
+
+### 11.10 与 M13a 的接口（v1.9）
+
+M12 的 `validate_answer`／`repair_answer`／`draft_structured_answer` 依赖 M13a 提供：
+
+- `app/agent/output.py`：`validate_answer(answer: StudyAnswer, evidence_packets, mode, *, scope) -> ValidationResult`，
+  返回 `ok` 与结构化 `errors`（可修复 vs 不可修复，对应 11.4）；
+- `StudyAnswer` 输出 schema（供 `draft_structured_answer` 的 `response_schema`）；
+- `final_payload` 组装函数（12.1 形状），写入 `study_runs.final_payload`；
+- 不可修复错误（未知 Span、哈希错误、无后续原文、作者缺失、一般性讨论升级为 `textual_fact`）
+  直接终止，不进入 `repair_answer`。
+
+M12 只调用这些接口，不复制其校验逻辑；M13a 不在本里程碑内实现。
+
+**M13a 冻结接口（v1.11，实现于 `app/agent/output.py`）**：
+
+```python
+class ValidationError(BaseModel):
+    code: str                 # 见下方规则表；稳定的机器可读码
+    message: str              # 中文可读说明
+    fixable: bool             # True=允许进入 repair_answer；False=直接终止（11.4）
+    claim_index: int | None = None
+    span_ids: list[str] = Field(default_factory=list)
+
+class ValidationResult(BaseModel):
+    ok: bool
+    errors: list[ValidationError] = Field(default_factory=list)
+    answer: StudyAnswer | None = None      # 解析并校验后的答案（仅 ok=True 时）
+
+def parse_study_answer(text: str) -> StudyAnswer   # 严格 JSON → StudyAnswer；非法抛 StudyAnswerFormatError
+def study_answer_schema() -> dict[str, Any]        # StudyAnswer.model_json_schema()，供 response_schema
+def validate_answer(
+    answer: StudyAnswer,
+    *,
+    evidence_packets: list[EvidencePacket],
+    mode: StudyMode,
+    span_integrity: dict[str, bool] | None = None,  # 每个 span_id 的哈希校验结果（服务层提供）
+    known_span_ids: set[str] | None = None,         # 库中存在但不在本 Run 白名单的 Span（可修复）
+    discussion_requested: bool = False,             # 用户显式选择一般性讨论（M14 前恒 False）
+) -> ValidationResult
+def build_final_payload(
+    *, run_id: str, answer: StudyAnswer, evidence_packets: list[EvidencePacket],
+    mode: StudyMode, citations: list[Citation], warnings: list[str] | None = None,
+    memory_proposals: list[dict] | None = None,
+) -> dict[str, Any]                                 # 12.1 形状
+```
+
+**确定性校验规则（v1.11）**：
+
+| code | 判定 | `fixable` |
+|---|---|---|
+| `answer_not_json` / `schema_error` | 最终消息不是合法 `StudyAnswer` JSON 或字段类型不符 | true |
+| `unknown_span` | Claim 引用的 `span_id` 不在本 Run 的 EvidencePacket 白名单 | true（白名单外但库中存在）／false（库中不存在或 `span_integrity=false`） |
+| `span_integrity_error` | 被引用 Span 的哈希/坐标校验失败 | false（不可通过修复绕过） |
+| `answered_without_evidence` | `status=answered` 但全部 Claim 的 `evidence_span_ids` 为空 | true |
+| `claim_type_mismatch` | `textual_fact` 未引用 `primary_text` Span，或 `commentator_view` 未引用 `secondary_interpretation`／`translator_note` Span，或 `ai_interpretation` 被标为 `textual_fact` 且无原文 Span 支撑 | true |
+| `claim_author_missing` | `frame=per_author` 的 Claim 缺 `author_key` 或引用其他作者 Span | true |
+| `synthesis_out_of_scope` | `frame=comparison/synthesis` 引用未检索作者或非 `found` 组 Span | true |
+| `general_discussion_invalid` | 非显式请求时出现 `general_discussion`；或 `general_discussion` 同时带 Citation/Claim 证据；或 `discussion_mode` 下出现 `textual_fact` | false（升级为 `textual_fact`）／true（其余） |
+| `missing_author_unaccounted` | 点名作者 `coverage=not_in_library` 但回答未在 `unresolved_issues` 中声明缺失 | true |
+| `no_evidence_for_author` | `compare` 下某 `found` 作者无证据却生成 `per_author` Claim | true |
+
+- 白名单是**本 Run** `EvidencePacket` 中的 `span_id` 集合（来自 `read_span` 实际返回，9.8）；
+  `known_span_ids` 仅用于区分「可修复（在库内但未读取）」与「不可修复（不存在）」。
+- 校验不调用模型、不修改 Span、不写库；`validate_answer` 是纯函数。
+- `locate` 之外的模式（M14 前）只做通用规则；Socratic 泄露与 `compare` 专属规则的完整判定
+  由 M14 扩展，不在 M13a 范围。
+
+### 11.11 直接 Loop 路径的 M13a 接入（v1.11）
+
+`execute_run` 的 `draft` 终态在 `_finish_run` 内按以下顺序处理（与 M12 图路径的
+`draft_structured_answer → validate_answer` 等价）：
+
+1. 用 `parse_study_answer(result.message["content"])` 解析；失败 → `answer_not_json`。
+2. 组装本 Run `EvidencePacket`（`build_evidence_packet`，仅既有 Span）并校验 Span 完整性
+   （哈希/坐标，复用 `span_view`）；任一失败 → 不可修复错误，直接按 draft 失败处理。
+3. 调用 `validate_answer`。
+4. `ok=true`：`build_final_payload` 写 `study_runs.final_payload`，写 `validated:true`
+   的 assistant 消息，发 `answer.ready` 后发 `run.completed`（`validated=true`）。
+5. `ok=false`：M13a 直接路径**不执行 repair**（repair ≤2 由 M12 图控制，D75）；
+   保留 `validated:false` 的 draft 消息，`final_payload` 保持 `null`，发
+   `answer.validation_failed`（`{"attempt": 0, "errors": [...], "fixable": ...}`）
+   后发 `run.completed`（`validated=false`）。不可修复错误同样只拒绝引用、不生成 Citation。
+
+M12 图路径在 `validate_answer` 失败且全部 `fixable=true` 且 `retry_count < 2` 时进入
+`repair_answer`；出现任一 `fixable=false` 立即进入 `failed_or_abstain`，不调用修复模型。
+
 ---
 
 ## 12. 回答、引文渲染与教学策略
@@ -1980,6 +2251,20 @@ START
 `evidence_groups` 按作者分组（v1.1），单书模式下只有一个组；`missing_authors` 列出点名但
 书库缺失的作者；`discussion_mode=true` 时 `citations` 必须为空。
 
+**字段形状（v1.11，M13a 冻结）**：
+
+- `answer_blocks`：每个 Claim 一条对象
+  `{"claim_id": "claim_1", "text": "...", "claim_type": "textual_fact",
+  "frame": "per_author", "author_key": "plato", "evidence_span_ids": ["span_x"],
+  "citation_ids": ["cit_x"]}`；`claim_id` 按顺序确定性派生（`claim_1`、`claim_2`…），
+  `citation_ids` 是该 Claim 引用 Span 对应的 Citation ID 列表（按 `evidence_span_ids` 顺序）。
+- `citations`：12.2 的 `Citation` 列表，只包含被至少一条 Claim 引用的 Span（去重，按首次出现
+  顺序）；`discussion_mode=true` 时为空。
+- `teaching`：`locate` 下为 `null`（M14 填充）；`warnings` 为字符串列表（含缺失作者声明、
+  一般性讨论免责声明等）；`memory_proposals` 为提案摘要列表（M12/M15 写入；M13a 恒为 `[]`）。
+- `status` 取 `answered`／`insufficient_evidence`；`needs_user_input` 由 M11 的
+  `needs_user_input` 终态写入，不经过 M13a。
+
 ### 12.2 CitationRenderer
 
 输入经过校验的 Span ID，输出：
@@ -2000,6 +2285,19 @@ START
 ```
 
 前端收到后渲染引文和“跳回原文”按钮。若定位字段为空，UI 显示“电子书内部位置”，不得虚构页码。
+
+**渲染规则（v1.11，M13a 冻结）**：
+
+- `citation_id = "cit_" + short_digest(span_id)`（确定性，跨 Run 稳定）；
+- `exact_text` 由 `app/domain/spans.py::slice_span` 按 Span 坐标从 `blocks.text` 现切，
+  并经 `verify_span` 校验哈希；失败返回 `SPAN_INTEGRITY_ERROR`，不返回近似文本；
+- `work_title` 取 `works.title`；`edition_label` 取版本元数据中可得的字段拼接
+  （`translator`／`publisher`／`pub_date`，用 ` · ` 分隔；全部缺失时为空串，不编造）；
+- `section_path` 复用 `resolve_section_path`（6.3 章节标题链）；`source_role` 取 Span 的
+  `source_role`；`printed_page`／`canonical_reference` 取 `block.source_locator` 中同名字段，
+  缺失保持 `null`，不得推断页码；
+- CitationRenderer 复用 `evidence.py` 的读取与校验函数（`span_view`），不另写切片逻辑；
+  输入只接受已通过 `validate_answer` 的 `span_id`。
 
 ### 12.3 教学策略
 
@@ -2432,7 +2730,8 @@ Tool Runtime（M9）包装；它们不调用模型、不产生业务副作用（
 ```
 
 - `GET /study/runs/{id}` 返回 `id, session_id, status, request, model_name, prompt_version,
-  started_at, ended_at, error_code, final_payload, events_url, created_at, updated_at`。
+  started_at, ended_at, error_code, final_payload, interrupt, events_url, created_at, updated_at`
+  （`interrupt` 为 v1.9 新增可选字段：`awaiting_confirmation` 时非空，其余 `null`，形状见 11.7）。
 
 SSE 帧格式（M11，v1.8）：每条事件 `event: <event_type>`、`id: <sequence>`、
 `data: <公共信封 JSON>`；`Last-Event-ID` 请求头优先于 `after_sequence` 查询参数
@@ -2479,14 +2778,21 @@ Run 不存在返回 404 `RUN_NOT_FOUND`。
 - 澄清型中断（`ask_user`）的恢复同样走该端点，`proposal_id` 为空、`decision=select`
   携带 `selected_choice`（候选 ID）。
 
-**M11 占位语义（v1.8）**：M11 没有 LangGraph（M12）与记忆提案（M15），`awaiting_confirmation`
-只能由测试或 M12 构造。`decision=reject` 完整实现：`awaiting_confirmation → running`，发
+**M11 占位语义（v1.8）与 M12 替换（v1.9）**：M11 没有 LangGraph（M12）与记忆提案（M15），`awaiting_confirmation`
+只能由测试或 M12 构造。`decision=reject` 在 M11 完整实现：`awaiting_confirmation → running`，发
 `run.resumed`（`payload={"resumed_from": "awaiting_confirmation", "decision": "reject",
 "proposal_id": ...}`），随后 `completed`，`final_payload` 以 12.1 形状写入拒绝说明
 （`status=insufficient_evidence`，`warnings` 含拒绝说明），再发 `run.completed`；写一条
 assistant 消息记录拒绝结果。`approve`／`edit_approve`／`select` 在 M12 接入前返回 422
 `INVALID_ARGUMENTS`（`details.reason="graph_not_available"`），不改变状态、不发事件。
 已处于 `completed` 且 request 记录中有拒绝结果的 Run 再次 resume 幂等返回当前状态。
+
+M12（v1.9）替换上述占位：`ask_user` 中断用 `decision=select` + `selected_choice`，
+`await_confirmation` 用 `approve`／`edit_approve`／`reject`；`graph_not_available` 不再返回
+（见 11.7 的决策表与错误 reason）。`GET /study/runs/{id}` 响应新增可选 `interrupt` 字段
+（`awaiting_confirmation` 时非空，其余 `null`）；SSE 新增 `run.awaiting_confirmation` 与
+`memory.proposed` 的 payload 形状见 11.9。前端在 `awaiting_confirmation` 时展示澄清卡／
+确认卡，恢复后按既有 `run.resumed` 事件刷新。
 
 `POST /study/runs/{id}/general-discussion` 在 M13b/M14 接入前返回 422 `INVALID_ARGUMENTS`
 （`details.reason="not_available"`）。
@@ -2702,6 +3008,23 @@ idle
 
 取消时立即更新 UI 为“正在取消”，收到 `run.cancelled` 后才进入最终状态。
 
+#### 15.6.1 中断卡（M12，v1.10）
+
+Run 状态为 `awaiting_confirmation` 时，前端读取 `StudyRunView.interrupt`（11.7）：
+
+- `kind="ask_user"`：显示澄清卡，列出 `candidates`（作品／章节路径／段落定位，不显示原文）
+  与 `missing` 提示；用户选择一项后调用 `POST /study/runs/{id}/resume`，
+  `{"decision": "select", "selected_choice": <block_id 或 document_id>}`；无候选时显示
+  “请补充上下文”的说明，不提供伪造的默认项。
+- `kind="await_confirmation"`：显示确认卡，展示 `proposal_id`、`memory_type` 与提案 payload
+  的只读摘要；按钮「批准」「编辑后批准」「拒绝」分别对应 `approve`／`edit_approve`
+  （带 `edited_payload`）／`reject`。编辑后批准必须允许在提交前修改 payload，不自动批准。
+- 恢复请求失败（422）时显示错误原因，不清空当前卡片；重复点击保持幂等（重复 `resume`
+  返回当前状态）。
+- 刷新页面后若 `active_run_id` 指向 `awaiting_confirmation` 的 Run，同样从 `GET /study/runs/{id}`
+  的 `interrupt` 恢复卡片，不依赖浏览器内存。
+- 卡片只对 `awaiting_confirmation` 渲染；终态后按既有消息列表刷新（M11 行为不变）。
+
 ### 15.7 证据卡片 UI
 
 必须显示：
@@ -2741,6 +3064,11 @@ idle
 | checkpoint | `CHECKPOINT_PATH` | `StudyState` 快照 | 运行时恢复 |
 
 节点事件严禁写入 `agent_events`；新增对外事件类型必须先改 9.7。三类记录都不含密钥与完整原文。
+
+**`graph_trace.jsonl` 字段（v1.9）**：每行 `{"run_id","session_id","node","event","attempt","status","elapsed_ms","error_code","created_at"}`；
+`event` ∈ `graph.node.start`／`graph.node.end`／`graph.node.error`／`graph.node.interrupt`／
+`graph.node.resume`；不记录原文、模型输出或密钥（见 11.8）。`/trace` 按 `run_id` 合并读取，
+SSE 与 `agent_events` 永不包含节点事件。
 
 - Run ID、Session ID、模式、Prompt 版本；
 - 本次 `BookScope` 与点名的作者集合；
@@ -3047,9 +3375,14 @@ TOOL_SPAN_MAX_CHARS=2000
 MODEL_TIMEOUT_SECONDS=120
 CHECKPOINT_PATH=./data/checkpoints.db
 GRAPH_TRACE_PATH=./data/logs/graph_trace.jsonl
+STUDY_GRAPH_ENABLED=false
 ```
 
 `CHECKPOINT_PATH`（v1.7）是 LangGraph checkpointer 的独立 SQLite 文件；`GRAPH_TRACE_PATH` 是图节点事件的 JSONL 调试镜像。两者都是派生数据：删除后不影响原文、`agent_events`、`study_messages` 与记忆；目录随 `APP_DATA_DIR` 初始化。配置留空时默认落在 `APP_DATA_DIR` 下的 `checkpoints.db` 与 `logs/graph_trace.jsonl`。
+
+`STUDY_GRAPH_ENABLED`（v1.9，M12）：`false`（默认）走 M11 直接 Loop 路径；`true` 走 LangGraph 图路径。
+两条路径共享同一终态落库与事件语义，等价性由测试覆盖（11.0）。切换只影响新创建的 Run，
+不影响已处于 `awaiting_confirmation` 的 Run（恢复按其 checkpoint 路径继续）。
 
 密钥只从本地环境或本地私密配置读取，不提交仓库，不出现在 Trace 和导出中。
 
@@ -3872,7 +4205,7 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | 编号 | 决策 | 理由 |
 |---|---|---|
 | D55 | `study_messages` 增加 `ordinal`，消息恢复按 `ordinal` 排序（修订迁移 0007） | SQLite `CURRENT_TIMESTAMP` 为秒级，同一秒追加的 user/assistant 消息按哈希 id 排序会乱序 |
-| D56 | 状态机补 `awaiting_confirmation → running`；`failed(RUN_INTERRUPTED)` 保持终态不可恢复 | resume 续跑需要合法转移；同 `run_id` 重跑终态违背“终态不可再转移”。`resumed_from="interrupted"` 留给 M12 图 checkpoint |
+| D56 | 状态机补 `awaiting_confirmation → running`；`failed(RUN_INTERRUPTED)` 保持终态不可恢复 | resume 续跑需要合法转移；同 `run_id` 重跑终态违背“终态不可再转移”。`resumed_from="interrupted"` 的最终处理见 D66（v1.9：保留枚举值，M12 不产生） |
 | D57 | M11 的 resume 占位只实现 `decision=reject`，其余 422 `graph_not_available` | M11 无图/无记忆提案；拒绝分支不需要图，能验证 `run.resumed` 与序号接续 |
 | D58 | `draft` 只写 `study_messages`（`validated:false`），`final_payload` 留空；`needs_user_input` 写 12.1 形状 `final_payload` | spec 8.7 规定 `final_payload` 只承载 M13 校验通过的内容；draft 明确标未校验 |
 | D59 | `failed`／`cancelled` 终态也写一条 system 消息并保留已收集证据卡片 | 刷新后会话可恢复失败/取消原因；延续 D53“取消不丢已读证据” |
@@ -3880,3 +4213,29 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D61 | 会话键 `(document_id, mode)` 确定性派生、创建幂等；会话响应带 `active_run_id` | 刷新/重开书找回同一会话与进行中的 Run |
 | D62 | M11 只接受 `mode=locate`（422 `mode_not_available`）；未配置模型 409 `PROVIDER_UNAVAILABLE` 不建 Run | 其余模式 prompt 属 M14；不在无法执行时留下 pending 行 |
 | D63 | `SESSION_NOT_FOUND`／`RUN_NOT_FOUND` 只作 API 错误码，不进 `TOOL_ERROR_CODES` | 避免改变工具失败熔断表 |
+
+### A.13 v1.9 M12 LangGraph Study Graph 设计冻结决策（2026-12-18）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D64 | 图路径由 `STUDY_GRAPH_ENABLED` 显式切换，默认 `false`；`false` 时 M11 直接 Loop 行为不变 | 让 M11 已验收路径保持回归基线；等价性测试注入开关值，不依赖全局配置 |
+| D65 | M12 依赖 M13a 先行：`validate_answer`／`repair_answer` 调用 `app/agent/output.py`，不复制校验逻辑；M13a 未完成不得编码 M12 | 11.4 的修复规则与 Span 白名单是确定性代码，属 M13a；图只做编排（11.0） |
+| D66 | `failed(RUN_INTERRUPTED)` 保持不可恢复终态；`resumed_from="interrupted"` 仅保留枚举值，M12 不产生（修订 D56 的“留给 M12”表述） | 状态机不允许终态再转移；重启后能恢复的只有 `awaiting_confirmation`（D45/D56） |
+| D67 | `ask_user` 与 `await_confirmation` 统一落 `study_runs.status=awaiting_confirmation`；中断详情由 `StudyRunView.interrupt` 与 `run.awaiting_confirmation` payload 表达，不新增状态取值 | 状态机已冻结；前端已有 `awaiting_confirmation` 分支，避免迁移与状态爆炸 |
+| D68 | `ask_user` 用 `decision=select` + `selected_choice` 恢复（候选 ID 匹配 `candidates`）；`await_confirmation` 用 `approve`／`edit_approve`／`reject`；错误组合 422 `invalid_decision` | 与 14.5 既有请求体字段一致；不需要新端点或新字段 |
+| D69 | M12 的 `approve`／`edit_approve` 做最小记忆提案状态推进：提案置 approved、创建 `memories(active)`、`source_proposal_id` 记录；完整记忆 API／召回／撤销归 M15 | 解除 `await_confirmation` 恢复的阻塞；不越界实现 M15 的完整状态机 |
+| D70 | 记忆提案使用确定性 ID `proposal_{run_id}_{n}`，恢复重放幂等返回同一行；`evidence` 只允许本次 EvidencePacket 白名单 Span | 满足 11.0 节点幂等与 CLAUDE.md 第 1 条；重放不重复写提案 |
+| D71 | 9.7 事件 payload 形状在 11.9 固化：`answer.validation_failed`／`answer.ready`／`memory.proposed`／`run.awaiting_confirmation`／`run.resumed`／`run.completed` | 事件是 SSE 对外契约，字段必须先冻结再实现 |
+| D72 | `graph_trace.jsonl` 字段固定为 11.8 的 9 个键；节点事件永不进 `agent_events`／SSE | 防止图实现细节泄漏成对外契约（D48 的字段级落定） |
+| D73 | `evidence_gate` 为确定性代码；`refine_retrieval` 最多一次且不得绕过 9.6 的 `exhausted_strategies` | 无证据停止与有限重试不交给模型判断（spec 11.3、9.6） |
+
+### A.14 v1.11 M13a 确定性回答校验决策（2026-12-18）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D74 | `validate_answer` 返回结构化 `ValidationError`（`code`/`message`/`fixable`/`claim_index`/`span_ids`），按 11.4 将未知 Span 区分为「库中不存在（不可修复）」与「库中存在但不在本 Run 白名单（可修复）」 | 11.4 要求区分可修复与不可绕过；同时让 M12 的 `repair_answer` 有机器可读输入 |
+| D75 | 直接 Loop 路径的 M13a 接入不执行 repair：`draft` 终态校验通过则写 `final_payload` 并发 `answer.ready`；失败则保留 `validated:false` draft、`final_payload=null`、发 `answer.validation_failed` | repair ≤2 属于图（M12）；M11 路径保持单次校验、不引入隐式重试；M11 已有测试对纯文本 draft 的断言改为新语义 |
+| D76 | `answer_blocks` 为带 `claim_id`／`citation_ids` 的 Claim 列表；`final_payload.citations` 用 12.2 的 `Citation`；`study_messages.citations_json` 仍为 `EvidenceItem` | 满足 15.7「证据与哪条 Claim 关联」；消息与 final_payload 的引用形状各司其职，不混用 |
+| D77 | `citation_id = "cit_" + short_digest(span_id)`；`exact_text` 只由 `slice_span` 现切并 `verify_span` 校验；`edition_label` 由可得版本字段拼接、缺失为空串；页码字段只取 `source_locator`，不推断 | CLAUDE.md 第 1 条；跨 Run 稳定的引文 ID；不虚构页码（12.2） |
+| D78 | `locate` system prompt 增加最终输出必须是 `StudyAnswer` JSON 的规则；`StudyAnswer` 模型补 `general_discussion` 与 `discussion_mode` 的校验约束（非显式请求不得出现） | 结构化输出由模型生成、由后端确定性校验；prompt 只约束格式，不作为安全边界 |
+| D79 | `final_payload.citations` 只包含被至少一条 Claim 引用的 Span；`answer_blocks` 与 `citations` 分离，模型字符串永不进入 Citation | 避免把模型文本当原文；未引用证据不进入引文区 |

@@ -123,6 +123,31 @@ class SqliteEventStore:
         finally:
             session.close()
 
+    def find_by_dedupe_key(
+        self, run_id: str, dedupe_key: str
+    ) -> AgentEventEnvelope | None:
+        """按 payload 内的 `dedupe_key` 查找已有事件（M12 重放去重，11.9）。"""
+        session = self._session()
+        try:
+            rows = session.scalars(
+                select(AgentEvent)
+                .where(AgentEvent.run_id == run_id)
+                .order_by(AgentEvent.sequence)
+            ).all()
+            for row in rows:
+                payload = row.payload or {}
+                if payload.get("dedupe_key") == dedupe_key:
+                    return AgentEventEnvelope(
+                        run_id=row.run_id,
+                        sequence=row.sequence,
+                        event_type=row.event_type,
+                        created_at=row.created_at,
+                        payload=payload,
+                    )
+            return None
+        finally:
+            session.close()
+
 
 class JsonlEventMirror:
     """JSONL 镜像；失败不抛出（调用方会记录日志）。"""
@@ -178,12 +203,25 @@ class EventEmitter:
     def next_sequence(self) -> int:
         return self._next
 
-    def emit(self, event_type: str, payload: dict[str, Any] | None = None) -> AgentEventEnvelope:
+    def emit(
+        self,
+        event_type: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        dedupe_key: str | None = None,
+    ) -> AgentEventEnvelope:
         if event_type not in EVENT_TYPES:
             raise EventError("INVALID_ARGUMENTS", f"未登记的事件类型：{event_type}")
         with self._lock:
-            sequence = self._next
             sanitized = _sanitize(payload or {})
+            if dedupe_key is not None:
+                sanitized["dedupe_key"] = dedupe_key
+                finder = getattr(self._store, "find_by_dedupe_key", None)
+                if callable(finder):
+                    existing = finder(self.run_id, dedupe_key)
+                    if existing is not None:
+                        return existing
+            sequence = self._next
             self._store.append(self.run_id, sequence, event_type, sanitized)
             self._next = sequence + 1
         envelope = AgentEventEnvelope(

@@ -52,6 +52,10 @@ export interface RunAggregate {
   evidenceSpanIds: string[];
   errorCode: string | null;
   answerStatus: string | null;
+  awaiting: boolean;
+  awaitingKind: "ask_user" | "await_confirmation" | null;
+  memoryProposalId: string | null;
+  memoryType: string | null;
 }
 
 export const INITIAL_AGGREGATE: RunAggregate = {
@@ -60,11 +64,19 @@ export const INITIAL_AGGREGATE: RunAggregate = {
   evidenceSpanIds: [],
   errorCode: null,
   answerStatus: null,
+  awaiting: false,
+  awaitingKind: null,
+  memoryProposalId: null,
+  memoryType: null,
 };
 
 /** 把事件序列归约成面板展示状态（工具阶段、证据、终态）。 */
 export function aggregateEvents(events: StudyEventEnvelope[]): RunAggregate {
-  let aggregate: RunAggregate = { ...INITIAL_AGGREGATE, tools: [], evidenceSpanIds: [] };
+  let aggregate: RunAggregate = {
+    ...INITIAL_AGGREGATE,
+    tools: [],
+    evidenceSpanIds: [],
+  };
   for (const event of events) {
     const payload = event.payload ?? {};
     if (event.event_type === "tool.started") {
@@ -109,10 +121,33 @@ export function aggregateEvents(events: StudyEventEnvelope[]): RunAggregate {
         ...aggregate,
         evidenceSpanIds: Array.from(new Set([...aggregate.evidenceSpanIds, ...spanIds])),
       };
+    } else if (event.event_type === "memory.proposed") {
+      aggregate = {
+        ...aggregate,
+        memoryProposalId:
+          typeof payload.proposal_id === "string" ? payload.proposal_id : aggregate.memoryProposalId,
+        memoryType: typeof payload.memory_type === "string" ? payload.memory_type : aggregate.memoryType,
+      };
+    } else if (event.event_type === "run.awaiting_confirmation") {
+      aggregate = {
+        ...aggregate,
+        awaiting: true,
+        awaitingKind: payload.kind === "ask_user" ? "ask_user" : "await_confirmation",
+        memoryProposalId:
+          typeof payload.proposal_id === "string" ? payload.proposal_id : aggregate.memoryProposalId,
+      };
+    } else if (event.event_type === "run.resumed") {
+      aggregate = {
+        ...aggregate,
+        awaiting: false,
+        awaitingKind: null,
+      };
     } else if (event.event_type === "run.completed") {
       aggregate = {
         ...aggregate,
         status: "completed",
+        awaiting: false,
+        awaitingKind: null,
         errorCode: null,
         answerStatus: typeof payload.answer_status === "string" ? payload.answer_status : null,
       };

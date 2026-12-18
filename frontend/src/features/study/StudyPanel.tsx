@@ -4,12 +4,20 @@ import { errorText } from "../../api/client";
 import {
   useCancelStudyRun,
   useCreateStudyRun,
+  useResumeStudyRun,
   useStudyMessages,
+  useStudyRun,
   useStudyRunPolling,
   useStudySession,
 } from "../../api/queries";
-import type { StudyAnchorBody } from "../../api/queries";
-import type { DocumentDetail, EvidenceItem, StudyMessage } from "../../api/types";
+import type { StudyAnchorBody, StudyResumeBody } from "../../api/queries";
+import type {
+  DocumentDetail,
+  EvidenceItem,
+  StudyInterrupt,
+  StudyMessage,
+} from "../../api/types";
+import { StudyInterruptCard } from "./StudyInterruptCard";
 import { useReaderStore } from "../reader/readerStore";
 import type { NoteAnchorTarget } from "../notes/NotesPanel";
 import {
@@ -122,15 +130,21 @@ function MessageView({
       </li>
     );
   }
-  const unvalidated = content.validated === false;
+  const validated = content.validated === true;
   return (
     <li className="study-message role-assistant">
-      <span className="badge badge-origin origin-ai">AI 草稿</span>
-      {unvalidated ? (
+      <span className="badge badge-origin origin-ai">
+        {validated ? "AI 回答" : "AI 草稿"}
+      </span>
+      {validated ? (
+        <span className="badge" title="已通过 M13 结构、Span 白名单与引文校验">
+          已校验
+        </span>
+      ) : (
         <span className="badge badge-unvalidated" title="尚未经过 M13 结构与证据校验">
           未经 M13 校验
         </span>
-      ) : null}
+      )}
       <p className="study-text">{String(content.text ?? "")}</p>
       <EvidenceCards citations={citations} onOpenAnchor={onOpenAnchor} />
     </li>
@@ -151,6 +165,9 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
   const [polledTerminal, setPolledTerminal] = useState<"completed" | "failed" | "cancelled" | null>(
     null,
   );
+  const [interrupt, setInterrupt] = useState<StudyInterrupt | null>(null);
+  const [interruptError, setInterruptError] = useState<string | null>(null);
+  const [resuming, setResuming] = useState(false);
 
   const studyAnchor = useMemo(() => {
     if (!document || !anchor) {
@@ -164,6 +181,9 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
   const messagesQuery = useStudyMessages(sessionId);
   const createRun = useCreateStudyRun();
   const cancelRun = useCancelStudyRun();
+  const resumeRun = useResumeStudyRun();
+  // 刷新恢复：active_run_id 指向 awaiting_confirmation 时从 GET /study/runs/{id} 取 interrupt
+  const activeRunQuery = useStudyRun(activeRunId, activeRunId !== null);
   const messagesRefetch = messagesQuery.refetch;
   const refetchMessages = useCallback(() => {
     void messagesRefetch();
@@ -216,8 +236,28 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
     }
     return aggregateEvents(events);
   }, [events, polledTerminal]);
-  const runTerminal = aggregate.status !== "streaming";
-  const pending = activeRunId !== null && !runTerminal;
+
+  // 从 Run 视图恢复 interrupt（刷新后卡片仍在，不依赖浏览器内存）
+  useEffect(() => {
+    const data = activeRunQuery.data;
+    if (data && data.status === "awaiting_confirmation" && data.interrupt) {
+      setInterrupt(data.interrupt);
+    }
+    if (data && isTerminalRunStatus(data.status)) {
+      setInterrupt(null);
+    }
+  }, [activeRunQuery.data]);
+
+  // SSE 事件里出现中断时也更新卡片
+  useEffect(() => {
+    if (aggregate.awaiting && aggregate.awaitingKind && activeRunQuery.data?.interrupt) {
+      setInterrupt(activeRunQuery.data.interrupt);
+    }
+  }, [aggregate.awaiting, aggregate.awaitingKind, activeRunQuery.data?.interrupt]);
+
+  const awaiting = aggregate.awaiting || interrupt !== null;
+  const runTerminal = aggregate.status !== "streaming" && !awaiting;
+  const pending = activeRunId !== null && !runTerminal && !awaiting;
 
   // 终态后刷新消息列表，并以服务端消息为准
   const wasTerminal = useRef(false);
@@ -242,6 +282,8 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
     setEvents([]);
     setStreamError(false);
     setPolledTerminal(null);
+    setInterrupt(null);
+    setInterruptError(null);
     createRun.mutate(
       { session_id: sessionId, query: text, mode: "locate", anchor: studyAnchor },
       {
@@ -255,6 +297,36 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
       },
     );
   }, [query, sessionId, studyAnchor, createRun]);
+
+  const onResume = useCallback(
+    (body: StudyResumeBody) => {
+      if (!activeRunId) {
+        return;
+      }
+      setResuming(true);
+      setInterruptError(null);
+      resumeRun.mutate(
+        { runId: activeRunId, body },
+        {
+          onSuccess: (updated) => {
+            setResuming(false);
+            if (updated?.status === "awaiting_confirmation" && updated.interrupt) {
+              setInterrupt(updated.interrupt);
+            } else {
+              setInterrupt(null);
+            }
+            setReconnectToken((value) => value + 1);
+            refetchMessages();
+          },
+          onError: (error) => {
+            setResuming(false);
+            setInterruptError(errorText(error));
+          },
+        },
+      );
+    },
+    [activeRunId, resumeRun, refetchMessages],
+  );
 
   const onCancel = useCallback(() => {
     if (!activeRunId) {
@@ -312,6 +384,16 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
             取消
           </button>
         </div>
+      ) : null}
+
+      {awaiting && interrupt ? (
+        <StudyInterruptCard
+          interrupt={interrupt}
+          memoryType={aggregate.memoryType}
+          busy={resuming}
+          error={interruptError}
+          onSubmit={onResume}
+        />
       ) : null}
 
       {runTerminal ? (

@@ -445,6 +445,7 @@ const studyRun: Record<keyof StudyRun, true> = {
   ended_at: true,
   error_code: true,
   final_payload: true,
+  interrupt: true,
   events_url: true,
   created_at: true,
   updated_at: true,

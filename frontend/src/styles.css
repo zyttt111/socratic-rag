@@ -1157,3 +1157,43 @@ a.shelf-title:hover {
   border-color: var(--warn, #b58900);
   color: var(--warn, #b58900);
 }
+
+.study-interrupt-card {
+  border: 1px solid #d8d2c4;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 8px 0;
+  background: #fbf8f1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.study-interrupt-prompt {
+  margin: 0;
+  font-weight: 600;
+}
+
+.study-interrupt-candidates {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.study-interrupt-edit {
+  min-height: 60px;
+  font-family: inherit;
+  font-size: 0.9rem;
+  padding: 6px;
+  border: 1px solid #d8d2c4;
+  border-radius: 6px;
+}
+
+.study-interrupt-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}

@@ -404,3 +404,17 @@ export function useCancelStudyRun() {
     mutationFn: (runId: string) => api.post<StudyRun>(`/study/runs/${runId}/cancel`),
   });
 }
+
+export interface StudyResumeBody {
+  proposal_id?: string | null;
+  decision: "approve" | "reject" | "edit_approve" | "select";
+  edited_payload?: Record<string, unknown> | null;
+  selected_choice?: string | null;
+}
+
+export function useResumeStudyRun() {
+  return useMutation({
+    mutationFn: ({ runId, body }: { runId: string; body: StudyResumeBody }) =>
+      api.post<StudyRun>(`/study/runs/${runId}/resume`, body),
+  });
+}

@@ -84,6 +84,7 @@ class StudyRunView(BaseModel):
     ended_at: str | None = None
     error_code: str | None = None
     final_payload: dict[str, Any] | None = None
+    interrupt: dict[str, Any] | None = None
     events_url: str
     created_at: str | None = None
     updated_at: str | None = None

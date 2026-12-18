@@ -138,7 +138,7 @@ def post_resume(
     body: ResumeCreate,
     session: Session = Depends(get_session),  # noqa: B008
 ):
-    run = study_service.resume_run(session, run_id, body)
+    run = study_service.resume_run(session, run_id, body, manager=get_run_manager())
     session.refresh(run)
     return study_service.serialize_run(run)
 
