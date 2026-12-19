@@ -328,6 +328,10 @@ class MemoryProposal(TimestampMixin, Base):
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     evidence: Mapped[list | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    # M15（迁移 0008）：显式作用域与审计链；scope_work_id 为空表示全局。
+    scope_work_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    scope_document_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    source_note_id: Mapped[str | None] = mapped_column(String(64), index=True)
     decided_at: Mapped[datetime | None] = mapped_column()
 
 
@@ -342,6 +346,11 @@ class Memory(TimestampMixin, Base):
     supersedes_id: Mapped[str | None] = mapped_column(
         ForeignKey("memories.id", ondelete="SET NULL"), index=True
     )
+    # M15（迁移 0008）：作用域与审计链（提案批准 / 笔记提升）。
+    scope_work_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    scope_document_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    source_note_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    source_proposal_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
 class ReviewItem(TimestampMixin, Base):

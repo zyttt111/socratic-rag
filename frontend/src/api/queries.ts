@@ -16,7 +16,10 @@ import type {
   DocumentDetail,
   DocumentSummary,
   Health,
+  Concept,
   ImportJob,
+  Memory,
+  MemoryProposal,
   JobStatusResult,
   Note,
   NoteInput,
@@ -451,5 +454,141 @@ export function useResumeStudyRun() {
   return useMutation({
     mutationFn: ({ runId, body }: { runId: string; body: StudyResumeBody }) =>
       api.post<StudyRun>(`/study/runs/${runId}/resume`, body),
+  });
+}
+
+
+// ---------------------------------------------------------------------------
+// 记忆与概念（M15，spec 14.7）
+// ---------------------------------------------------------------------------
+
+export interface MemoryListFilters {
+  memory_type?: string;
+  status?: string;
+  work_id?: string;
+  concept_id?: string;
+  include_global?: boolean;
+}
+
+export function useMemories(filters: MemoryListFilters = {}, enabled = true) {
+  return useQuery({
+    queryKey: ["memories", filters] as const,
+    queryFn: async () =>
+      (await api.get<{ items: Memory[]; total: number }>("/memories", {
+        memory_type: filters.memory_type,
+        status: filters.status,
+        work_id: filters.work_id,
+        concept_id: filters.concept_id,
+        include_global: filters.include_global,
+      })) ?? { items: [], total: 0 },
+    enabled,
+  });
+}
+
+export function useMemoryProposals(filters: { status?: string; scope_work_id?: string } = {}, enabled = true) {
+  return useQuery({
+    queryKey: ["memory-proposals", filters] as const,
+    queryFn: async () =>
+      (await api.get<{ items: MemoryProposal[]; total: number }>("/memory-proposals", {
+        status: filters.status ?? "pending",
+        scope_work_id: filters.scope_work_id,
+      })) ?? { items: [], total: 0 },
+    enabled,
+  });
+}
+
+function invalidateMemory(queryClient: ReturnType<typeof useQueryClient>) {
+  void queryClient.invalidateQueries({ queryKey: ["memories"] });
+  void queryClient.invalidateQueries({ queryKey: ["memory-proposals"] });
+  void queryClient.invalidateQueries({ queryKey: ["concepts"] });
+}
+
+export function useApproveProposal() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ proposalId, editedPayload }: { proposalId: string; editedPayload?: Record<string, unknown> | null }) =>
+      api.post<{ proposal: MemoryProposal; memory: Memory }>(`/memory-proposals/${proposalId}/approve`, {
+        edited_payload: editedPayload ?? null,
+      }),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function useRejectProposal() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (proposalId: string) =>
+      api.post<{ proposal: MemoryProposal }>(`/memory-proposals/${proposalId}/reject`),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function useCancelProposal() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (proposalId: string) =>
+      api.post<{ proposal: MemoryProposal }>(`/memory-proposals/${proposalId}/cancel`),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function useReviseMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ memoryId, payload }: { memoryId: string; payload: Record<string, unknown> }) =>
+      api.patch<{ memory: Memory; superseded: Memory | null }>(`/memories/${memoryId}`, { payload }),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function useRevokeMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ memoryId, reason }: { memoryId: string; reason?: string | null }) =>
+      api.post<Memory>(`/memories/${memoryId}/revoke`, { reason: reason ?? null }),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function useCreateMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      memory_type: string;
+      payload: Record<string, unknown>;
+      scope_work_id?: string | null;
+      scope_document_id?: string | null;
+      source_note_id?: string | null;
+      evidence_span_ids?: string[];
+    }) => api.post<Memory>("/memories", body),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function usePromoteNote() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (noteId: string) => api.post<Memory>(`/notes/${noteId}/promote`),
+    onSuccess: () => invalidateMemory(queryClient),
+  });
+}
+
+export function useConcepts(workId?: string, enabled = true) {
+  return useQuery({
+    queryKey: ["concepts", workId ?? ""] as const,
+    queryFn: async () =>
+      (await api.get<{ items: Concept[]; total: number }>("/concepts", { work_id: workId })) ?? {
+        items: [],
+        total: 0,
+      },
+    enabled,
+  });
+}
+
+export function useConcept(conceptId: string | null) {
+  return useQuery({
+    queryKey: ["concept", conceptId] as const,
+    queryFn: () => api.get<Concept>(`/concepts/${conceptId}`),
+    enabled: conceptId !== null,
   });
 }

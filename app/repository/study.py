@@ -300,16 +300,21 @@ def get_memory_proposal(session: Session, proposal_id: str) -> MemoryProposal | 
     return session.get(MemoryProposal, proposal_id)
 
 
-def list_active_memories(session: Session, *, limit: int = 8) -> list[Memory]:
-    """只返回 active 记忆（pending/rejected/revoked 永不进入召回，CLAUDE.md 第 4 条）。"""
+def list_active_memories(
+    session: Session, *, limit: int = 8, work_id: str | None = None
+) -> list[Memory]:
+    """只返回 active 记忆（pending/rejected/revoked 永不进入召回，CLAUDE.md 第 4 条）。
 
+    M15（D98）：给出 `work_id` 时按 `scope_work_id == work_id OR scope_work_id IS NULL`
+    过滤，不返回其他作品的无关记忆。
+    """
+    statement = select(Memory).where(Memory.status == "active")
+    if work_id:
+        statement = statement.where(
+            (Memory.scope_work_id == work_id) | Memory.scope_work_id.is_(None)
+        )
     return list(
-        session.scalars(
-            select(Memory)
-            .where(Memory.status == "active")
-            .order_by(Memory.created_at.desc())
-            .limit(limit)
-        ).all()
+        session.scalars(statement.order_by(Memory.created_at.desc()).limit(limit)).all()
     )
 
 
@@ -321,8 +326,14 @@ def upsert_memory_proposal(
     memory_type: str,
     payload: dict,
     evidence: list[str],
+    scope_work_id: str | None = None,
+    scope_document_id: str | None = None,
 ) -> MemoryProposal:
-    """确定性 ID 的提案写入；已存在则返回同一行（重放幂等，D70）。"""
+    """确定性 ID 的提案写入；已存在则返回同一行（重放幂等，D70）。
+
+    M15（D94）：evidence 统一为 `[{"span_id", "status"}]` 对象列表；scope 显式落列。
+    """
+    from app.services.memory import normalize_evidence
 
     existing = session.get(MemoryProposal, proposal_id)
     if existing is not None:
@@ -332,8 +343,10 @@ def upsert_memory_proposal(
         run_id=run_id,
         memory_type=memory_type,
         payload=payload,
-        evidence=evidence,
+        evidence=normalize_evidence(evidence),
         status="pending",
+        scope_work_id=scope_work_id,
+        scope_document_id=scope_document_id,
     )
     session.add(row)
     session.flush()
@@ -357,8 +370,10 @@ def decide_memory_proposal(
 
 
 def create_memory_from_proposal(session: Session, proposal: MemoryProposal) -> Memory:
-    """approve/edit_approve 的最小实现：创建 active 记忆（id=memory_{proposal_id}）。"""
+    """approve/edit_approve 的最小实现：创建 active 记忆（id=memory_{proposal_id}）。
 
+    M15：`source_proposal_id` 落显式列（D93），并继承提案的 scope；概念卡 upsert concepts。
+    """
     memory_id = f"memory_{proposal.id}"
     existing = session.get(Memory, memory_id)
     if existing is not None:
@@ -371,7 +386,27 @@ def create_memory_from_proposal(session: Session, proposal: MemoryProposal) -> M
         status="active",
         payload=payload,
         evidence=list(proposal.evidence or []),
+        scope_work_id=proposal.scope_work_id,
+        scope_document_id=proposal.scope_document_id,
+        source_note_id=proposal.source_note_id,
+        source_proposal_id=proposal.id,
     )
     session.add(row)
     session.flush()
+    if proposal.memory_type == "concept_card" and payload.get("concept_name"):
+        from app.services import memory as memory_service
+
+        work_id = proposal.scope_work_id or payload.get("work_id")
+        if work_id:
+            concept = memory_service._upsert_concept_for_card(
+                session,
+                work_id=work_id,
+                concept_id=payload.get("concept_id"),
+                concept_name=str(payload["concept_name"]),
+                aliases=list(payload.get("aliases") or []),
+                verified=payload.get("verification_status") == "verified",
+            )
+            payload["concept_id"] = concept.id
+            row.payload = payload
+            session.flush()
     return row

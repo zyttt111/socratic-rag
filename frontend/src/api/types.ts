@@ -517,3 +517,57 @@ export interface StudyRunCreated {
   status: string;
   events_url: string;
 }
+
+/** M15：记忆（spec 13、14.7，v1.14）。 */
+export interface MemoryEvidence {
+  span_id: string;
+  status: string;
+}
+
+export interface Memory {
+  id: string;
+  memory_type: string;
+  status: string;
+  payload: Record<string, unknown>;
+  evidence: MemoryEvidence[];
+  scope_work_id: string | null;
+  scope_document_id: string | null;
+  source_note_id: string | null;
+  source_proposal_id: string | null;
+  supersedes_id: string | null;
+  superseded_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface MemoryProposal {
+  id: string;
+  run_id: string | null;
+  memory_type: string;
+  payload: Record<string, unknown>;
+  evidence: MemoryEvidence[];
+  status: string;
+  scope_work_id: string | null;
+  scope_document_id: string | null;
+  source_note_id: string | null;
+  decided_at: string | null;
+  created_at: string | null;
+}
+
+export interface ConceptMentionRef {
+  id: string;
+  span_id: string;
+  mention_kind: string;
+  verification_status: string;
+}
+
+export interface Concept {
+  id: string;
+  work_id: string;
+  canonical_name: string;
+  aliases: string[];
+  status: string;
+  cards: Memory[];
+  open_questions: string[];
+  mentions: ConceptMentionRef[];
+}

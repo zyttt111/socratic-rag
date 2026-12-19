@@ -53,7 +53,7 @@ def _first_block(document_id: str) -> Block:
         )
 
 
-def test_registry_exposes_six_tools_with_json_schemas(runtime: ToolRuntime):
+def test_registry_exposes_eight_tools_with_json_schemas(runtime: ToolRuntime):
     schemas = runtime.schemas()
     names = {schema["function"]["name"] for schema in schemas}
     assert names == {
@@ -63,6 +63,8 @@ def test_registry_exposes_six_tools_with_json_schemas(runtime: ToolRuntime):
         "read_span",
         "read_neighbors",
         "find_concept_mentions",
+        "get_learner_memory",
+        "propose_memory_write",
     }
     for schema in schemas:
         assert schema["type"] == "function"
@@ -356,7 +358,10 @@ def test_each_call_uses_independent_session(api: TestClient, runtime: ToolRuntim
 
 def test_handlers_have_three_parameters():
     for spec in build_default_registry().values():
-        assert spec.permission == "read_only"
+        if spec.name == "propose_memory_write":
+            assert spec.permission == "proposal"
+        else:
+            assert spec.permission == "read_only"
 
 
 def test_default_registry_accepts_pydantic_args_shapes():
@@ -372,3 +377,13 @@ def test_mode_allows_tool_keeps_read_tools_open():
     spec = build_default_registry()["read_span"]
     for mode in (StudyMode.LOCATE, StudyMode.CLOSE_READ, StudyMode.SOCRATIC):
         assert mode_allows_tool(mode, spec) is True
+
+
+def test_mode_allows_tool_proposal_only_in_reading_modes():
+    from app.domain.enums import StudyMode
+
+    proposal = build_default_registry()["propose_memory_write"]
+    assert mode_allows_tool(StudyMode.LOCATE, proposal) is True
+    assert mode_allows_tool(StudyMode.CLOSE_READ, proposal) is True
+    assert mode_allows_tool(StudyMode.SOCRATIC, proposal) is True
+    assert mode_allows_tool(StudyMode.COMPARE, proposal) is False

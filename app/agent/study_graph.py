@@ -34,11 +34,13 @@ from app.harness.cancellation import CancellationToken
 from app.harness.events import EventEmitter
 from app.harness.model_gateway import GatewayError
 from app.harness.tool_runtime import ToolRuntime
+from app.repository import books as books_repo
 from app.repository import study as study_repo
 from app.repository.db import get_session_factory
 from app.retrieval import context as context_service
 from app.services import citation_renderer
 from app.services import evidence as evidence_service
+from app.services import memory as memory_service
 from app.services import teaching as teaching_service
 from app.services.errors import ServiceError
 
@@ -647,11 +649,20 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
     async def load_learner_context(state: StudyState) -> dict[str, Any]:
         try:
             with _session() as session:
-                rows = study_repo.list_active_memories(session, limit=8)
-                memories = [
-                    {"memory_type": row.memory_type, "payload": row.payload}
-                    for row in rows
-                ]
+                anchor = state.get("anchor") or {}
+                document_id = anchor.get("document_id") if isinstance(anchor, dict) else None
+                scope = state.get("scope") or {}
+                work_id = (
+                    books_repo.work_id_for_document(session, document_id)
+                    if document_id
+                    else None
+                )
+                if work_id is None:
+                    work_ids = scope.get("work_ids") if isinstance(scope, dict) else None
+                    work_id = work_ids[0] if work_ids else None
+                memories = memory_service.recall_for_context(
+                    session, work_id=work_id, limit=8
+                )
             return {"learner_context": {"memories": memories, "limit": 8}}
         except Exception:  # noqa: BLE001 - 读取失败 → 空 dict，不阻断
             logger.warning("load_learner_context 读取失败，使用空上下文")
@@ -769,6 +780,7 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             continuation_requested=bool(state.get("continuation_requested")),
             next_passage_available=bool(state.get("next_passage_available", True)),
             requested_authors=list(state.get("requested_authors") or []),
+            learner_memory=list((state.get("learner_context") or {}).get("memories") or []),
         )
         runtime_obj = ToolRuntime(settings=settings, event_sink=runtime.emitter.emit)
         loop = AgentLoop(
@@ -1046,10 +1058,21 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         evidence = list(dict.fromkeys(evidence))
         proposal_id = f"proposal_{runtime.run_id}_1"
         payload = {
-            "query": str(state.get("user_query") or ""),
+            "question": str(state.get("user_query") or ""),
             "summary": state.get("answer_text") or "",
         }
         with _session() as session:
+            anchor = state.get("anchor") or {}
+            document_id = anchor.get("document_id") if isinstance(anchor, dict) else None
+            work_id = (
+                books_repo.work_id_for_document(session, document_id)
+                if document_id
+                else None
+            )
+            if work_id is None:
+                scope = state.get("scope") or {}
+                work_ids = scope.get("work_ids") if isinstance(scope, dict) else None
+                work_id = work_ids[0] if work_ids else None
             row = study_repo.upsert_memory_proposal(
                 session,
                 proposal_id=proposal_id,
@@ -1057,6 +1080,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                 memory_type="open_question",
                 payload=payload,
                 evidence=evidence,
+                scope_work_id=work_id,
+                scope_document_id=document_id,
             )
             session.commit()
             memory_type = row.memory_type
@@ -1120,12 +1145,16 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                             session, proposal, "rejected"
                         )
                     elif decision in {"approve", "edit_approve"}:
-                        new_payload = proposal.payload
                         if decision == "edit_approve" and isinstance(edited_payload, dict):
-                            new_payload = dict(edited_payload)
-                        study_repo.decide_memory_proposal(
-                            session, proposal, "approved", payload=new_payload
-                        )
+                            merged = dict(proposal.payload or {})
+                            merged.update(edited_payload)
+                            study_repo.decide_memory_proposal(
+                                session, proposal, "approved", payload=merged
+                            )
+                        else:
+                            study_repo.decide_memory_proposal(
+                                session, proposal, "approved"
+                            )
                         study_repo.create_memory_from_proposal(session, proposal)
                     session.commit()
         return {"final_payload": final_payload}

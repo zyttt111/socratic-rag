@@ -42,12 +42,14 @@ from app.harness.events import EventEmitter, JsonlEventMirror, SqliteEventStore,
 from app.harness.run_manager import RunManager
 from app.harness.tool_runtime import ToolRuntime
 from app.importers.base import short_digest
+from app.repository import books as books_repo
 from app.repository import study as study_repo
 from app.repository.db import get_session_factory
 from app.repository.models import StudyMessage, StudyRun, StudySession
 from app.retrieval import context as context_service
 from app.services import citation_renderer
 from app.services import evidence as evidence_service
+from app.services import memory as memory_service
 from app.services import teaching as teaching_service
 from app.services.errors import ServiceError
 
@@ -579,6 +581,12 @@ def _load_loop_inputs(session: Session, run_id: str) -> tuple[StudyRun, AgentLoo
         client_context=client_context,
         run_id=run.id,
     )
+    work_id = (
+        books_repo.work_id_for_document(session, anchor.document_id)
+        if anchor is not None and anchor.document_id
+        else (scope.work_ids[0] if scope.work_ids else None)
+    )
+    learner_memory = memory_service.recall_for_context(session, work_id=work_id, limit=8)
     return run, AgentLoopRequest(
         question=str(request.get("query") or ""),
         mode=mode,
@@ -597,6 +605,7 @@ def _load_loop_inputs(session: Session, run_id: str) -> tuple[StudyRun, AgentLoo
         continuation_requested=bool(teaching_context.get("continuation_requested")),
         next_passage_available=bool(teaching_context.get("next_passage_available", True)),
         requested_authors=list(teaching_context.get("requested_authors") or []),
+        learner_memory=learner_memory,
     )
 
 
@@ -1038,7 +1047,21 @@ def _finish_run(
 
     顺序：先只读阶段算好 citations/final_payload，再发事件（独立连接写 `agent_events`），
     最后在单个写事务里写消息与状态并 commit——写事务期间不跨连接写事件，避免 SQLite 写锁互等。
+
+    M15（v1.14）：直接 Loop 中 `propose_memory_write` 写入的 pending 提案会让 Run 进入
+    `awaiting_confirmation`（与图路径一致），由 resume 的 approve／reject／edit_approve 收尾。
     """
+    pending_proposals = list(result.memory_proposal_ids or [])
+    if pending_proposals and result.status in {"draft", "needs_user_input"}:
+        _enter_awaiting_confirmation(
+            run_id,
+            proposal_id=pending_proposals[0],
+            emitter=emitter,
+            result=result,
+            scope=scope,
+            settings=settings,
+        )
+        return
     with get_session_factory()() as session:
         run = study_repo.get_run(session, run_id)
         if run is None or run.status != RunStatus.RUNNING.value:
@@ -1298,6 +1321,148 @@ def _finish_run(
         session.commit()
 
 
+def _enter_awaiting_confirmation(
+    run_id: str,
+    *,
+    proposal_id: str,
+    emitter: EventEmitter,
+    result: AgentLoopResult,
+    scope: BookScope,
+    settings: Settings,  # noqa: ARG001
+) -> None:
+    """M15：直接 Loop 产生 pending 提案 → `awaiting_confirmation` + `memory.proposed`。
+
+    提案行已由 `propose_memory_write` 工具写入（pending）；此处只推进 Run 状态、
+    保存中断信息并发事件。resume 的 approve／edit_approve／reject 会收尾并写最终消息。
+    """
+    info = {
+        "kind": "await_confirmation",
+        "proposal_id": proposal_id,
+        "prompt": "请确认是否保存该记忆提案。",
+    }
+    with get_session_factory()() as session:
+        run = study_repo.get_run(session, run_id)
+        if run is None or run.status != RunStatus.RUNNING.value:
+            return
+        proposal = study_repo.get_memory_proposal(session, proposal_id)
+        memory_type = proposal.memory_type if proposal is not None else "open_question"
+        if result.evidence_span_ids:
+            _safe_emit(
+                emitter,
+                "evidence.collected",
+                {"span_ids": list(result.evidence_span_ids), "count": len(result.evidence_span_ids)},
+            )
+        _safe_emit(
+            emitter,
+            "memory.proposed",
+            {"proposal_id": proposal_id, "memory_type": memory_type, "status": "pending"},
+        )
+        _safe_emit(
+            emitter,
+            "run.awaiting_confirmation",
+            {
+                "kind": "await_confirmation",
+                "proposal_id": proposal_id,
+                "candidates": [],
+                "missing": [],
+            },
+        )
+        request = dict(run.request_json or {})
+        request["_interrupt"] = info
+        request["_pending_draft"] = {
+            "text": str((result.message or {}).get("content") or "").strip(),
+            "evidence_span_ids": list(result.evidence_span_ids),
+            "steps": result.steps,
+            "usage": dict(result.usage or {}),
+        }
+        run.request_json = request
+        study_repo.transition_run(session, run, RunStatus.AWAITING_CONFIRMATION)
+        session.commit()
+
+
+def _finish_direct_confirmation(
+    session: Session,
+    run: StudyRun,
+    body: ResumeCreate,
+) -> None:
+    """直接 Loop 的确认型 resume 收尾（M15）：approve／edit_approve／reject。"""
+    run_id = run.id
+    request = dict(run.request_json or {})
+    draft = dict(request.get("_pending_draft") or {})
+    request.pop("_interrupt", None)
+    request.pop("_pending_draft", None)
+    run.request_json = request
+    proposal_id = body.proposal_id
+    warnings: list[str] = []
+    proposal_status = "rejected"
+    memory_id: str | None = None
+    if body.decision == "reject":
+        warnings.append("用户拒绝了记忆提案。")
+        if proposal_id:
+            memory_service.reject_proposal(session, proposal_id)
+    else:
+        if not proposal_id:
+            raise ServiceError(
+                "INVALID_ARGUMENTS",
+                "确认型中断需要 proposal_id。",
+                422,
+                {"reason": "proposal_mismatch"},
+            )
+        proposal, memory = memory_service.approve_proposal(
+            session,
+            proposal_id,
+            edited_payload=body.edited_payload if body.decision == "edit_approve" else None,
+        )
+        proposal_status = "approved"
+        memory_id = memory.id
+    payload = {
+        "run_id": run_id,
+        "status": AnswerStatus.INSUFFICIENT_EVIDENCE.value
+        if body.decision == "reject"
+        else AnswerStatus.ANSWERED.value,
+        "answer_blocks": [],
+        "evidence_groups": [],
+        "citations": [],
+        "teaching": None,
+        "discussion_mode": False,
+        "missing_authors": [],
+        "memory_proposals": [{"proposal_id": proposal_id, "status": proposal_status}],
+        "warnings": warnings,
+        "resumed_decision": body.decision,
+        "proposal_id": proposal_id,
+    }
+    if memory_id:
+        payload["memory_id"] = memory_id
+    text = (
+        "已拒绝记忆提案，本次 Run 结束。"
+        if body.decision == "reject"
+        else "已批准记忆提案，已写入正式记忆。"
+    )
+    study_repo.append_message(
+        session,
+        session_id=run.session_id,
+        run_id=run_id,
+        role="assistant",
+        content={
+            "text": text,
+            "validated": False,
+            "draft": False,
+            "resumed_decision": body.decision,
+            "memory_proposal_id": proposal_id,
+            **({"draft_text": draft.get("text")} if draft.get("text") else {}),
+        },
+        anchor=request.get("anchor"),
+        origin="assistant",
+    )
+    study_repo.transition_run(session, run, RunStatus.COMPLETED, final_payload=payload)
+    session.commit()
+    _safe_emit(
+        _emitter_for(run_id),
+        "run.completed",
+        {"status": RunStatus.COMPLETED.value, "resumed_decision": body.decision},
+    )
+
+
 def _failure_text(code: str) -> str:
     table = {
         "SPAN_INTEGRITY_ERROR": "原文证据校验失败，已停止。",
@@ -1535,8 +1700,12 @@ def resume_run(
     if graph_enabled and manager is not None:
         manager.submit_resume(run_id, resume_value)
         return run
+    if kind == "await_confirmation" and body.decision in {"approve", "edit_approve", "reject"}:
+        # M15：直接 Loop 的确认型 resume（提案由 propose_memory_write 写入）。
+        _finish_direct_confirmation(session, run, body)
+        return run
     if body.decision == "reject":
-        # M11 兼容路径（图开关关闭）：保留旧 reject 立即完成语义。
+        # 图开关关闭：reject 直接完成（兼容 M11/M12 占位语义）。
         _finish_legacy_reject(session, run, body)
         return run
     raise ServiceError(

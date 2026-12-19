@@ -47,6 +47,16 @@
     "semantic_index_status",
     "vector_index"
   ],
+  "concept": [
+    "aliases",
+    "canonical_name",
+    "cards",
+    "id",
+    "mentions",
+    "open_questions",
+    "status",
+    "work_id"
+  ],
   "conceptMention": [
     "author_key",
     "block_id",
@@ -176,6 +186,34 @@
     "job_id",
     "progress",
     "stage",
+    "status"
+  ],
+  "memory": [
+    "created_at",
+    "evidence",
+    "id",
+    "memory_type",
+    "payload",
+    "scope_document_id",
+    "scope_work_id",
+    "source_note_id",
+    "source_proposal_id",
+    "status",
+    "superseded_by",
+    "supersedes_id",
+    "updated_at"
+  ],
+  "memoryProposal": [
+    "created_at",
+    "decided_at",
+    "evidence",
+    "id",
+    "memory_type",
+    "payload",
+    "run_id",
+    "scope_document_id",
+    "scope_work_id",
+    "source_note_id",
     "status"
   ],
   "neighborBlock": [

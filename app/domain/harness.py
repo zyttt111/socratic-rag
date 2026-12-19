@@ -118,6 +118,30 @@ class FindConceptMentionsArgs(BaseModel):
     limit: int = Field(default=8, ge=1, le=10)
 
 
+class GetLearnerMemoryArgs(BaseModel):
+    """`get_learner_memory` 参数（spec 10.8，M15）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    work_id: str | None = None
+    concept_id: str | None = None
+    include_unresolved: bool = True
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+class ProposeMemoryWriteArgs(BaseModel):
+    """`propose_memory_write` 参数（spec 10.9，M15）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    memory_type: Literal["concept_card", "misconception", "open_question", "learner_note"]
+    payload: dict[str, Any]
+    evidence_span_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+    scope_work_id: str | None = None
+    scope_document_id: str | None = None
+
+
 class AgentLoopRequest(BaseModel):
     """一次 Agent Loop 的输入；由 M11 构造，不含 Run 持久化字段（spec 9.5）。"""
 
@@ -138,6 +162,10 @@ class AgentLoopRequest(BaseModel):
     continuation_requested: bool = False
     next_passage_available: bool = True
     requested_authors: list[str] = Field(default_factory=list)
+    # M15（v1.14）：召回上下文（只含 active 记忆的最小字段）；不替代证据门禁。
+    learner_memory: list[dict[str, Any]] = Field(default_factory=list)
+    # M15：本 Run EvidencePacket 白名单（提案工具校验用）；None 表示不限制（直接 Loop 无图）。
+    evidence_whitelist: list[str] | None = None
 
 
 class AgentLoopResult(BaseModel):
@@ -153,6 +181,8 @@ class AgentLoopResult(BaseModel):
     validated: Literal[False] = False
     # M12：本次 Loop 已试尽的检索策略（exact/semantic），refine_retrieval 不得绕过。
     exhausted_strategies: list[str] = Field(default_factory=list)
+    # M15：`propose_memory_write` 产生的提案 ID（pending；由执行器进入 awaiting_confirmation）。
+    memory_proposal_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_status(self) -> AgentLoopResult:

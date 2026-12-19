@@ -142,6 +142,41 @@ def _record(api: TestClient) -> dict[str, list[str]]:
     payloads["evidenceItem"] = payloads["evidencePacket"]["groups"][0]["items"][0]
     payloads["evidenceGroup"] = payloads["evidencePacket"]["groups"][0]
 
+    # M15 记忆与概念（在删除文档之前录制）
+    created_memory = api.post(
+        "/api/v1/memories",
+        json={
+            "memory_type": "concept_card",
+            "payload": {
+                "concept_name": "洞穴",
+                "work_id": api.get(f"/api/v1/documents/{document_id}").json()["work_id"],
+                "ai_summary": "AI 摘要",
+            },
+        },
+    )
+    assert created_memory.status_code == 201, created_memory.text
+    payloads["memory"] = created_memory.json()
+    from app.repository import db as _repo_db
+    from app.services import memory as memory_service
+
+    with _repo_db.get_session_factory()() as _session:
+        proposal = memory_service.create_proposal(
+            _session,
+            run_id=None,
+            memory_type="learner_note",
+            payload={"text": "契约测试提案"},
+            evidence=[payloads["spanView"]["span_id"]],
+        )
+        _session.commit()
+        proposal_id = proposal.id
+    proposals = api.get("/api/v1/memory-proposals").json()["items"]
+    payloads["memoryProposal"] = next(item for item in proposals if item["id"] == proposal_id)
+    concepts = api.get(
+        "/api/v1/concepts",
+        params={"work_id": payloads["memory"]["scope_work_id"]},
+    ).json()["items"]
+    payloads["concept"] = next(item for item in concepts if item["canonical_name"] == "洞穴")
+
     deleted = api.delete(f"/api/v1/documents/{other['document_id']}")
     assert deleted.status_code == 200, deleted.text
     payloads["deleteDocumentResult"] = deleted.json()

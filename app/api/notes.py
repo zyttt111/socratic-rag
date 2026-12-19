@@ -117,3 +117,57 @@ def delete_note(
     result = notes_service.delete_note(session, note, purge=purge)
     session.commit()
     return result
+
+
+class NotePromoteBody(BaseModel):
+    memory_type: str = "learner_note"
+    payload: dict | None = None
+    scope_work_id: str | None = None
+
+
+@router.post("/{note_id}/promote")
+def promote_note(
+    note_id: str,
+    body: NotePromoteBody | None = None,
+    session: Session = Depends(get_session),  # noqa: B008
+):
+    """EX4：用户笔记显式「提升为记忆」（直接 active，写 source_note_id）。"""
+    from app.services import memory as memory_service
+
+    note = notes_repo.get_note(session, note_id)
+    if note is None:
+        raise ServiceError("DOCUMENT_NOT_FOUND", "笔记不存在。", 404)
+    if note.status != "active":
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            "仅 active 笔记可以提升为记忆。",
+            422,
+            {"reason": "invalid_status", "status": note.status},
+        )
+    memory_type = body.memory_type if body is not None else "learner_note"
+    if memory_type != "learner_note":
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            "笔记提升只能生成 learner_note 记忆。",
+            422,
+            {"reason": "invalid_memory_type", "memory_type": memory_type},
+        )
+    payload = (
+        dict(body.payload)
+        if body is not None and body.payload is not None
+        else {"text": note.body_md}
+    )
+    evidence = [
+        {"span_id": span_id, "status": "active"} for span_id in (note.source_span_ids or [])
+    ]
+    row = memory_service.create_memory(
+        session,
+        memory_type="learner_note",
+        payload=payload,
+        scope_work_id=body.scope_work_id if body is not None else None,
+        scope_document_id=note.document_id,
+        source_note_id=note.id,
+        evidence=evidence,
+    )
+    session.commit()
+    return memory_service.serialize_memory(session, row)

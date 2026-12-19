@@ -10,6 +10,7 @@ import {
 } from "../../api/queries";
 import type { Block } from "../../api/types";
 import { getBlockSelection } from "../../components/domSelection";
+import { MemoryPanel } from "../memory/MemoryPanel";
 import { NotesPanel } from "../notes/NotesPanel";
 import { SelectionToolbar } from "../notes/SelectionToolbar";
 import { StudyPanel } from "../study/StudyPanel";
@@ -567,11 +568,7 @@ export default function ReaderPage() {
               }
             />
           ) : null}
-          {tab === "memory" ? (
-            <p className="side-placeholder">
-              长期记忆将在后续版本接入。AI 提出的记忆需要你确认后才会保存。
-            </p>
-          ) : null}
+          {tab === "memory" ? <MemoryPanel workId={documentQuery.data?.work_id ?? null} /> : null}
         </aside>
       </div>
     </main>

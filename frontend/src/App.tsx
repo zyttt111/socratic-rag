@@ -2,6 +2,8 @@ import { Link, Navigate, Route, Routes } from "react-router-dom";
 
 import { errorText } from "./api/client";
 import { useCapabilities, useHealth } from "./api/queries";
+import ConceptsPage from "./features/memory/ConceptsPage";
+import MemoriesPage from "./features/memory/MemoriesPage";
 import LibraryPage from "./features/library/LibraryPage";
 import ReaderPage from "./features/reader/ReaderPage";
 import StudyPage from "./features/study/StudyPage";
@@ -25,6 +27,8 @@ export function AppRoutes() {
       <Route path="/library" element={<LibraryPage />} />
       <Route path="/read/:documentId" element={<ReaderPage />} />
       <Route path="/study" element={<StudyPage />} />
+      <Route path="/memories" element={<MemoriesPage />} />
+      <Route path="/concepts" element={<ConceptsPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );
@@ -82,6 +86,8 @@ export default function App() {
         <nav aria-label="主导航">
           <Link to="/library">书库</Link>
           <Link to="/study">对比</Link>
+          <Link to="/memories">记忆</Link>
+          <Link to="/concepts">概念</Link>
         </nav>
       </header>
       <div className="app-main">

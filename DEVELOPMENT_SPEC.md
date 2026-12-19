@@ -31,6 +31,8 @@
 **v1.12 变更（2026-12-19，M13b 引文支持度与拒答闭环）**：落定 Claim→Span 支持度徽章、拒答卡与一般性讨论入口——`answer_blocks[].support` 由确定性规则计算（`direct_text`／`commentary`／`anchored_interpretation`／`interpretation`／`synthesis`／`open_question`／`no_text_basis`），judge 抽样为可选审计（`SUPPORT_JUDGE_ENABLED`，默认 `false`）；`POST /study/runs/{id}/general-discussion` 对 `insufficient_evidence`／`needs_user_input` 的已完成 Run 在同一会话创建新 Run（`client_context.discussion_mode=true`），`discussion_mode=true` 时 `citations=[]` 且消息保留免责声明；拒答卡提供「扩大检索」（新 Run 带 `client_context.expand_retrieval=true`）、「更换书籍」（前端跳转书库）、「转为一般性讨论」三个显式动作；校验通过的回答消息 `content_json` 增加 `answer_blocks`（含 `support`／`evidence_span_ids`）与一般性讨论字段；两条执行路径都支持显式讨论请求。详见 8.6、8.7、12.1、14.5、15.7 与附录 A.15（D80–D85）。
 **v1.13 变更（2026-12-19，M14 教学模式与 compare 完整形态）**：放开 `close_read`／`socratic`／`compare` 三个模式（`POST /study/runs` 四模式全部可用）；新增四套 prompt（`locate`／`close_read`／`socratic`／`compare`）；新增 `app/services/teaching.py` 确定性规则与 `final_payload.teaching`（`socratic` 为 `hint_level`／`next_hint_level`／`socratic_exited`，`close_read` 为 `next_passage_available`，`compare` 为 `requested_authors`／`missing_authors`，`locate` 仍为 `null`）；Socratic `hint_level` 由服务端按会话历史 Run 推导（首次 0、每轮只升一级、显式说“直接解释”退出，不信任客户端字段）；新增校验码 `socratic_leak`、`continuation_not_available`、`synthesis_type_mismatch`；`answered_without_evidence` 对仅含 `open_question` 的回答（Socratic hint 0 诊断问题）豁免；Close Read 当前段之后没有后续原文时要求续编直接 `needs_user_input(NO_EVIDENCE)` 且不调用模型；`compare` 未点名作者返回 `CONTEXT_REQUIRED`（`details.available_authors`），缺失作者写入 `missing_authors`／`warnings`（`missing_author:<key>`）；图路径 `resolve_scope` 后可路由到 `ask_user` 选择作者（候选项新增 `author_key`／`author_name`），`apply_teaching_policy` 填充 `teaching`；前端会话面板新增模式切换与 Socratic 退出按钮，新增 `/study` 跨作者对比页。详见 11.5、11.10、12.1、12.3、14.5、15.3.1 与附录 A.16（D86–D92）。
 
+**v1.14 变更（2026-12-19，M15 记忆、概念卡与召回）**：落定记忆状态机与 14.7 API 形状——`memories`／`memory_proposals` 新增显式列 `scope_work_id`／`scope_document_id`／`source_note_id`／`source_proposal_id`（迁移 0008，回填 `payload_json.source_proposal_id`）；`evidence_json` 统一为 `[{"span_id": str, "status": "active" | "evidence_stale"}]`，删书时同时兼容历史字符串列表；各 `memory_type` 的 payload 形状冻结（`concept_card` 的 `ai_summary`／`learner_paraphrase`／`definition_span_ids`／`open_questions`／`aliases`／`original_terms`／`verification_status` 与 `concepts` 概念身份分层）；14.7 端点补齐请求/响应形状与错误码（`PROPOSAL_NOT_FOUND`／`MEMORY_NOT_FOUND`／`CONCEPT_NOT_FOUND` 仅作 API 错误码，不进 `TOOL_ERROR_CODES`）；`GET /api/v1/export` 返回带 `schema_version` 的分层 JSON（AI 摘要与用户复述分开，不导出原书与密钥）；`get_learner_memory`／`propose_memory_write` 注册为工具（后者 `permission=proposal`），`load_learner_context` 按 `scope_work_id` 过滤并注入模型上下文；笔记显式「提升为记忆」走 `POST /api/v1/memories`（`source_note_id`，直接 active）；M15 前端：阅读页右栏记忆 Tab 接入真实 API，新增 `/memories` 与 `/concepts` 页面。详见 6.3、10.8、10.9、13、14.7、15.1、15.3.2 与附录 A.17（D93–D101）。
+
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
 ## 0. 如何结合 Claude 使用本文档
@@ -567,8 +569,8 @@ class StudyAnswer(BaseModel):
 | `study_runs` | `id,session_id,status,request_json,model_name,prompt_version,started_at,ended_at,error_code,final_payload` | 一次 Agent 执行；`request_json` 保存本次 query／mode／anchor／scope（M11，迁移 0007） |
 | `study_messages` | `id,session_id,run_id,ordinal,role,content_json,anchor_json,citations_json,origin,created_at` | 会话消息（M11，迁移 0007）；会话内按 `ordinal` 排序恢复；`origin` ∈ `user`／`assistant`／`system` |
 | `agent_events` | `id,run_id,sequence,event_type,payload_json,created_at` | 有序事件日志 |
-| `memory_proposals` | `id,run_id,memory_type,payload_json,evidence_json,status,scope_work_id,scope_document_id,source_note_id` | 待确认记忆；scope 与审计链字段随 EX4 落库（迁移 0008） |
-| `memories` | `id,memory_type,status,payload_json,evidence_json,supersedes_id,scope_work_id,scope_document_id,source_note_id,created_at,updated_at` | 正式记忆；召回按 `scope_work_id` 过滤 |
+| `memory_proposals` | `id,run_id,memory_type,payload_json,evidence_json,status,scope_work_id,scope_document_id,source_note_id,decided_at` | 待确认记忆；scope 与审计链字段随 EX4 落库（迁移 0008） |
+| `memories` | `id,memory_type,status,payload_json,evidence_json,supersedes_id,scope_work_id,scope_document_id,source_note_id,source_proposal_id,created_at,updated_at` | 正式记忆；召回按 `scope_work_id` 过滤（`scope_work_id` 为空表示全局） |
 | `review_items` | `id,memory_id,due_at,state_json` | 可选复习项 |
 | `document_tags` | `id,document_id,tag_type,label,source,created_at` | 立场等标签（P1）；`source` 为 `user`／`imported`／`ai_proposed`，AI 标签不自动生效 |
 | `notes` | `id,document_id,work_id,block_id,selection_start,selection_end,note_type,origin,body_md,source_run_id,source_span_ids,status,created_at,updated_at` | 用户工作区笔记（EX1）；不参与证据门禁；删除书时标记 `source_stale`，正文保留 |
@@ -1834,6 +1836,14 @@ Anchor 的 Block 不属于 `document_id` 或不存在 → `BLOCK_NOT_FOUND`。
 
 输出：已确认概念卡、用户自己的复述、未决问题、近期误解和复习状态。默认不返回其他作品的无关记忆。
 
+M15 实现口径（v1.14）：只读查询 `status=active` 的记忆；若给出 `work_id`，只返回
+`scope_work_id == work_id` 或 `scope_work_id IS NULL`（全局）的记忆，**不返回其他 Work 的行**；
+`concept_id` 过滤 `payload.concept_id` 或关联 `concepts.id`；`include_unresolved` 控制
+`open_question` 类型是否包含；`limit` 上限 20。返回 `{"items": [...], "limit": n}`，
+每项含 `id`、`memory_type`、`payload`、`evidence`、`scope_work_id`、`source_proposal_id`、
+`source_note_id`、`superseded_by`（若已被修订替代）。Pending／Rejected／Revoked／Superseded
+永不出现。
+
 ### 10.9 `propose_memory_write`
 
 输入：
@@ -1849,11 +1859,17 @@ Anchor 的 Block 不属于 `document_id` 或不存在 → `BLOCK_NOT_FOUND`。
 
 行为：
 
-- 校验证据；
+- 校验证据（Span 必须存在且属于本次 Run 的 EvidencePacket 白名单）；
 - 检查与现有记忆是否重复或冲突；
 - 写入 `memory_proposals`，状态为 `pending`；
 - 返回提案 ID；
 - **不直接写正式记忆**。
+
+M15 实现口径（v1.14）：工具权限 `proposal`；`memory_type` ∈ `concept_card`／`misconception`／
+`open_question`／`learner_note`；`payload` 按 13.2 的对应形状校验；`evidence_span_ids` 为空或
+包含白名单外 Span → `INVALID_ARGUMENTS`；提案 ID 由 `(run_id, 序号)` 确定性派生，重放返回
+同一行；返回 `{"proposal_id", "memory_type", "status": "pending"}`。工具本身不修改
+`memories` 表。
 
 ### 10.10 非 Agent 工具
 
@@ -2463,6 +2479,27 @@ active → revoked（用户撤销，不再召回）
 删除书籍时，记忆中指向已删 Span 的证据标记为 `evidence_stale`，不自动删除记忆本体；
 用户可在记忆页看到“来源已删除”并选择撤销或保留。
 
+**M15 落库形状（v1.14）**：
+
+- `evidence_json` 统一为对象列表：`[{"span_id": "span_x", "status": "active"}]`；
+  删书时匹配 `span_id` 的条目置 `status="evidence_stale"`。历史遗留的纯字符串列表
+  （M12 提案写入）在读取与标记时兼容处理，写入方只写对象列表。
+- 审计与作用域显式列（迁移 0008）：`scope_work_id`、`scope_document_id`、`source_note_id`、
+  `source_proposal_id`。批准提案时 `source_proposal_id = proposal.id`；笔记提升时
+  `source_note_id = note.id`。`scope_work_id` 为空表示全局（不参与按书过滤的排除）。
+- 各 `memory_type` 的 payload 形状（Pydantic 校验，未知字段拒绝）：
+  - `concept_card`：`concept_id`（可选）、`work_id`、`concept_name`、`aliases`、
+    `original_terms`、`definition_span_ids`、`ai_summary`、`learner_paraphrase`、
+    `open_questions`、`verification_status`（`draft` | `verified`）；
+  - `misconception`：`summary`、`correction`、`resolved`（bool）；
+  - `open_question`：`question`、`context`（可选）；
+  - `learner_note`：`text`（用户正式沉淀的理解；不自动由 AI 回答生成）；
+  - `teaching_preference`：`preference`、`value`。
+- **概念身份归属**：`concepts` 表保存概念身份（`canonical_name`、`aliases`、`work_id`）；
+  `concept_card` 记忆保存 AI 摘要、用户复述、定义证据与未决问题。同一 `(work_id, canonical_name)`
+  的 `concepts` 行唯一，批准概念卡提案时按 `concept_name` upsert；`aliases` 只在 `concepts`
+  维护一份，概念卡 payload 中的 `aliases` 为批准时的快照。
+
 ### 13.3 概念卡结构
 
 ```python
@@ -2878,16 +2915,53 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/concepts` | 按 Work 查询概念 |
+| GET | `/api/v1/concepts` | 按 Work 查询概念（`work_id` 必填或按库返回） |
 | GET | `/api/v1/concepts/{id}` | 概念卡、出现位置和未决问题 |
 | GET | `/api/v1/authors` | 作者列表与作品数（v1.1，书库页按作者聚合） |
-| GET | `/api/v1/memory-proposals` | 待确认提案 |
+| GET | `/api/v1/memory-proposals` | 待确认提案（`status` 默认 `pending`；可按 `run_id`／`memory_type`／`scope_work_id` 过滤） |
 | POST | `/api/v1/memory-proposals/{id}/approve` | 可带用户编辑后的 Payload |
 | POST | `/api/v1/memory-proposals/{id}/reject` | 拒绝 |
+| POST | `/api/v1/memory-proposals/{id}/cancel` | 取消（仅 `pending`） |
 | GET | `/api/v1/memories` | 按类型、状态、作品过滤 |
-| PATCH | `/api/v1/memories/{id}` | 创建修订 |
-| POST | `/api/v1/memories/{id}/revoke` | 撤销召回 |
+| POST | `/api/v1/memories` | 用户显式创建记忆（含笔记「提升为记忆」，`source_note_id`） |
+| PATCH | `/api/v1/memories/{id}` | 创建修订（新版本 `supersedes_id`，旧版本 `superseded`） |
+| POST | `/api/v1/memories/{id}/revoke` | 撤销召回（`active` → `revoked`，可带 `reason`） |
 | GET | `/api/v1/export` | 导出书籍元数据、笔记和记忆，不默认导出原书 |
+
+**M15 形状（v1.14）**：
+
+- 错误码（仅 API 层，不进 `TOOL_ERROR_CODES`）：`PROPOSAL_NOT_FOUND`、`MEMORY_NOT_FOUND`、
+  `CONCEPT_NOT_FOUND`（404）；非法状态转换、未知 `memory_type`、payload 形状不合法 →
+  422 `INVALID_ARGUMENTS`（`details.reason` 给出 `invalid_status`／`invalid_payload` 等）。
+- 提案视图：`{id, run_id, memory_type, payload, evidence, status, scope_work_id,
+  scope_document_id, source_note_id, decided_at, created_at}`；`evidence` 统一为
+  `[{span_id, status}]`。
+- 批准：`POST /memory-proposals/{id}/approve` 请求体 `{"edited_payload": null | {...}}`；
+  仅 `pending` 可批准；重复批准幂等返回既有记忆；批准时按 `memory_type` 校验 payload
+  （概念卡同时 upsert `concepts`），创建 `memories(active)` 并写 `source_proposal_id`。
+- 拒绝：`POST /memory-proposals/{id}/reject` 仅 `pending` 可拒绝；重复拒绝幂等。
+- 取消：`POST /memory-proposals/{id}/cancel`（或批准前显式取消）仅 `pending` 可取消。
+- 记忆视图：`{id, memory_type, status, payload, evidence, scope_work_id, scope_document_id,
+  source_note_id, source_proposal_id, supersedes_id, superseded_by, created_at, updated_at}`；
+  `superseded_by` 由 `supersedes_id` 反查填充。
+- `POST /memories` 请求：`{"memory_type", "payload", "scope_work_id", "scope_document_id",
+  "source_note_id", "evidence_span_ids"}`；用户显式创建直接 `active`；`source_note_id` 存在时
+  校验笔记存在且 `note.work_id == scope_work_id`（或为空时由笔记派生）；不自动回填 AI 摘要；
+  显式创建的概念卡不能直接标 `verified`（先 `draft`）。
+- 笔记提升：`POST /api/v1/notes/{id}/promote` 请求 `{"memory_type": "learner_note",
+  "payload": null, "scope_work_id": null}`；仅 `active` 笔记；默认 payload `{"text": note.body_md}`；
+  直接创建 `learner_note` 记忆并写 `source_note_id`／`scope_document_id`，证据来自笔记
+  `source_span_ids`（EX4 写入路径 1）。
+- `PATCH /memories/{id}` 请求：`{"payload": {...}}`；仅 `active` 可修订；创建新行
+  `id = memory_{short_digest(id, revision)}`、`status=active`、`supersedes_id=旧 id`，
+  旧行 `status=superseded`；保留历史行，不物理覆盖。
+- `POST /memories/{id}/revoke` 请求：`{"reason": null | str}`；仅 `active` 可撤销；
+  撤销后新会话召回不再包含该记忆。
+- 导出：`GET /api/v1/export` 返回 `{"schema_version": "1", "exported_at": ..., "works": [...],
+  "concepts": [...], "notes": [...], "memories": [...], "memory_proposals": [...]}`；
+  `memories[].payload.ai_summary` 与 `payload.learner_paraphrase` 始终分开；默认只含
+  `active`（`include_history=true` 时包含 superseded／revoked 与提案）；不包含原书文件、
+  源文件路径、密钥。
 
 ### 14.8 笔记（EX1）
 
@@ -2935,8 +3009,8 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 | `/library` | 本地书库 | 上传、导入进度、解析报告、作者聚合的作品列表 |
 | `/read/:documentId` | 阅读学习主界面 | 三栏布局、目录、正文、会话、证据、记忆提案 |
 | `/study` | 会话模式（v1.1） | 不选书直接提问；作者选择；compare 结果分组展示 |
-| `/concepts` | 概念与复习 | 概念卡、出现位置、未决问题 |
-| `/memories` | 记忆管理 | 过滤、编辑、撤销、导出 |
+| `/concepts` | 概念与复习 | 概念卡、出现位置、未决问题（M15 最小页） |
+| `/memories` | 记忆管理 | 过滤、编辑、撤销、导出（M15 最小页；M20 扩展导出 UI） |
 | `/settings` | 设置 | Provider、隐私模式、Calibre、索引配置 |
 | `/runs/:runId` | 调试页（P1） | 事件和工具轨迹；P0 可在侧栏显示简化版 |
 
@@ -2980,7 +3054,7 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 
 ### 15.3.2 笔记侧栏与选区工具条（EX2）
 
-- 阅读页右栏为 Tabs：会话 / 笔记 / 记忆。会话面板在 M11 接入、记忆面板在 M15 接入之前只显示占位说明，不显示假数据。
+- 阅读页右栏为 Tabs：会话 / 笔记 / 记忆。会话面板在 M11 接入、记忆面板在 M15 接入（待确认提案与当前作品 active 记忆，真实 API，不显示假数据）。
 - 在单个 Block 内选中文本后显示浮动工具条：记笔记 / 摘录 / 提问。提问在 M11 接入前为不可用状态并说明原因。
   工具条只在选区有效时出现，不包裹或改写 Block 内的 DOM 文本节点。
 - 「摘录」直接以选中文字创建 `note_type=excerpt` 笔记；「记笔记」先打开编辑器，保存时才写入
@@ -4340,3 +4414,17 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D90 | `compare`：`POST /study/runs` 要求非空 `scope.author_keys`，否则 422 `CONTEXT_REQUIRED`（`details.missing=["author_keys"]`、`details.available_authors`）；图路径 `resolve_scope` 后新增条件边进入 `ask_user`，候选项含 `author_key`／`author_name`，`decision=select` 写回 `scope.author_keys` | 14.5／11.2「不猜测作者集合」；与 `ask_user` 既有中断/恢复机制一致 |
 | D91 | `compare` 校验新增 `synthesis_type_mismatch`（`comparison`／`synthesis` 不得标 `textual_fact`）；任何 Claim 引用 `requested_authors` 之外作者 Span 记为 `synthesis_out_of_scope`；缺失作者（`not_in_library`／`no_relevant_passage` 空组）写入 `missing_authors`、`warnings`（`missing_author:<key>`）与 `teaching.missing_authors` | 8.5／12.3「综合不是共同原文」「缺作者必须显式列出」；与 11.10 既有规则一致 |
 | D92 | `final_payload.teaching` 形状按模式固定（locate=null；close_read/socratic/compare 各自字段），并写入回答消息 `content_json.teaching`；前端阅读页会话面板增加模式切换与 Socratic 退出按钮，新增 `/study` 跨作者对比页（作者来自 `/works.author_key`） | 12.1 v1.13「`teaching`：M14 填充」；刷新后无需额外请求即可恢复提示级别与缺失作者 |
+
+### A.17 v1.14 M15 记忆、概念卡与召回决策（2026-12-19）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D93 | 迁移 0008 给 `memories`／`memory_proposals` 增加显式列 `scope_work_id`／`scope_document_id`／`source_note_id`／`source_proposal_id`，并回填 `payload_json.source_proposal_id` | EX4 要求显式 scope；审计链不再藏在 JSON 里 |
+| D94 | `evidence_json` 统一为 `[{"span_id", "status"}]`；读取与删书标记兼容历史字符串列表 | M12 最小提案写的是字符串列表，与 `mark_evidence_stale` 期望不一致；统一后删书能正确标记 stale |
+| D95 | 各 `memory_type` 的 payload 形状在 13.2 冻结；`concepts` 保存概念身份（名称、别名、work），`concept_card` 记忆保存 AI 摘要、用户复述与定义证据；批准概念卡时按 `(work_id, canonical_name)` upsert `concepts` | 解决 DEV_PLAN 第 10 节第 3 条开放问题；别名只维护一份，摘要与复述分字段 |
+| D96 | 14.7 错误码 `PROPOSAL_NOT_FOUND`／`MEMORY_NOT_FOUND`／`CONCEPT_NOT_FOUND` 仅作 API 错误码，不进 `TOOL_ERROR_CODES`；非法状态转换 422 `INVALID_ARGUMENTS`（`details.reason`） | 与 D63 一致，避免改变工具失败熔断表 |
+| D97 | `PATCH /memories/{id}` 创建修订行（`supersedes_id`、旧行 `superseded`），不物理覆盖；`POST /memories/{id}/revoke` 置 `revoked` 并记录可选 `reason`（写入 payload 的 `revoke_reason`）；均只允许 `active` | 13.2 状态模型与「不允许物理覆盖旧版本抹掉历史」 |
+| D98 | 召回只返回 `active`，且按 `work_id` 过滤为 `scope_work_id == work_id OR scope_work_id IS NULL`；`load_learner_context` 与 `get_learner_memory` 同一口径；召回内容作为上下文注入模型（`AgentLoopRequest.learner_memory`），不替代证据门禁 | 13.4「记忆是辅助上下文，不得绕过原文证据门禁」；跨书不串记忆 |
+| D99 | 工具注册表新增 `get_learner_memory`（read_only）与 `propose_memory_write`（permission=proposal，只写 `memory_proposals(pending)`）；`propose_memory_write` 的 Span 必须在本 Run EvidencePacket 白名单内；提案 ID 由 `(run_id, n)` 确定性派生 | CLAUDE.md 第 4 条「记忆写入只能是提案」；与 M12 确定性提案 ID 一致 |
+| D100 | 用户显式创建记忆（含笔记「提升为记忆」）走 `POST /api/v1/memories`，直接 `active` 并写 `source_note_id`；不经过提案表 | EX4「用户主动操作，直接创建 active 记忆；不算 AI 提案」 |
+| D101 | M15 前端：阅读页右栏记忆 Tab 展示待确认提案与当前作品 active 记忆（批准/编辑后批准/拒绝/撤销）；新增 `/memories`（过滤、修订、撤销、导出入口）与 `/concepts`（概念卡、出现位置、未决问题）；M20 再扩展导出 UI 与更细筛选 | 15.1／15.3.2 要求 M15 接入记忆面板；页面骨架先落地，避免占位 |

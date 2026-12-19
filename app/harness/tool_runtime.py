@@ -28,6 +28,8 @@ from app.config import Settings, get_settings
 from app.domain.enums import TOOL_ERROR_CODES, StudyMode
 from app.domain.harness import (
     FindConceptMentionsArgs,
+    GetLearnerMemoryArgs,
+    ProposeMemoryWriteArgs,
     ReadNeighborsArgs,
     ReadSpanArgs,
     ResolveContextArgs,
@@ -46,6 +48,7 @@ from app.logging import reset_run_id, set_run_id
 from app.repository.db import get_session_factory
 from app.retrieval import context as context_service
 from app.services import evidence as evidence_service
+from app.services import memory as memory_service
 from app.services import search as search_service
 from app.services.errors import ServiceError
 
@@ -84,6 +87,9 @@ class ToolContext:
     # M14（v1.13）：教学模式上下文（Socratic 提示级别 / Close Read 是否有后续原文）。
     hint_level: int | None = None
     next_passage_available: bool | None = None
+    # M15（v1.14）：本 Run 的 EvidencePacket 白名单（`propose_memory_write` 校验用）；
+    # None 表示不限制（测试/无图直接 Loop 兼容）。
+    evidence_whitelist: frozenset[str] | None = None
 
     @property
     def effective_settings(self) -> Settings:
@@ -242,6 +248,71 @@ def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSp
             limit=args.limit,
         )
 
+    def get_learner_memory(
+        session: Session, args: GetLearnerMemoryArgs, context: ToolContext  # noqa: ARG001
+    ) -> dict[str, Any]:
+        rows = memory_service.recall_memories(
+            session,
+            work_id=args.work_id,
+            concept_id=args.concept_id,
+            include_unresolved=args.include_unresolved,
+            limit=args.limit,
+        )
+        return {
+            "items": [memory_service.serialize_memory(session, row) for row in rows],
+            "limit": args.limit,
+        }
+
+    def propose_memory_write(
+        session: Session, args: ProposeMemoryWriteArgs, context: ToolContext
+    ) -> dict[str, Any]:
+        if not args.evidence_span_ids:
+            raise ServiceError(
+                "INVALID_ARGUMENTS", "记忆提案必须给出 evidence_span_ids。", 422
+            )
+        if context.evidence_whitelist is not None:
+            unknown = [
+                span_id
+                for span_id in args.evidence_span_ids
+                if span_id not in context.evidence_whitelist
+            ]
+            if unknown:
+                raise ServiceError(
+                    "INVALID_ARGUMENTS",
+                    "记忆提案的证据必须来自本次 Run 的 EvidencePacket。",
+                    422,
+                    {"unknown_span_ids": unknown},
+                )
+        else:
+            from app.repository.models import Span
+
+            unknown = [
+                span_id
+                for span_id in args.evidence_span_ids
+                if session.get(Span, span_id) is None
+            ]
+            if unknown:
+                raise ServiceError(
+                    "INVALID_ARGUMENTS",
+                    "记忆提案引用了不存在的 Span。",
+                    422,
+                    {"unknown_span_ids": unknown},
+                )
+        row = memory_service.create_proposal(
+            session,
+            run_id=context.run_id,
+            memory_type=args.memory_type,
+            payload=args.payload,
+            evidence=list(args.evidence_span_ids),
+            scope_work_id=args.scope_work_id,
+            scope_document_id=args.scope_document_id,
+        )
+        return {
+            "proposal_id": row.id,
+            "memory_type": row.memory_type,
+            "status": row.status,
+        }
+
     return {
         "resolve_reading_context": ToolSpec(
             name="resolve_reading_context",
@@ -284,6 +355,20 @@ def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSp
             args_model=FindConceptMentionsArgs,
             permission="read_only",
             handler=mentions,
+        ),
+        "get_learner_memory": ToolSpec(
+            name="get_learner_memory",
+            description="读取已确认（active）的概念卡、用户复述、未决问题与误解；不返回其他作品的记忆。",
+            args_model=GetLearnerMemoryArgs,
+            permission="read_only",
+            handler=get_learner_memory,
+        ),
+        "propose_memory_write": ToolSpec(
+            name="propose_memory_write",
+            description="提出一条记忆写入提案（pending）；不直接写正式记忆，等待用户确认。",
+            args_model=ProposeMemoryWriteArgs,
+            permission="proposal",
+            handler=propose_memory_write,
         ),
     }
 
@@ -543,11 +628,7 @@ class _WorkerError(Exception):
 
 
 def mode_allows_tool(mode: StudyMode, spec: ToolSpec) -> bool:
-    """M9 权限预留：所有 P0 工具在三种阅读模式下均可用；记忆提案留给 M15。
-
-    该函数只用于未来白名单构造，不改变 M9 行为；保留为了保护 9.3 的“检查当前
-    Run 是否允许该工具”契约。
-    """
+    """M15 权限：读工具在所有模式可用；记忆提案工具只在阅读/教学模式可用（compare 不可用）。"""
     if spec.permission == "proposal":
         return mode in {StudyMode.LOCATE, StudyMode.CLOSE_READ, StudyMode.SOCRATIC}
     return True

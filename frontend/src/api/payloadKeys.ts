@@ -10,6 +10,7 @@ import type {
   Block,
   BookScope,
   Capabilities,
+  Concept,
   ConceptMention,
   ContextResolution,
   DeleteDocumentResult,
@@ -21,6 +22,8 @@ import type {
   ExactSearchResult,
   Health,
   ImportJob,
+  Memory,
+  MemoryProposal,
   JobStatusResult,
   NeighborBlock,
   NeighborNote,
@@ -458,6 +461,47 @@ const studyRunCreated: Record<keyof StudyRunCreated, true> = {
   events_url: true,
 };
 
+const memory: Record<keyof Memory, true> = {
+  id: true,
+  memory_type: true,
+  status: true,
+  payload: true,
+  evidence: true,
+  scope_work_id: true,
+  scope_document_id: true,
+  source_note_id: true,
+  source_proposal_id: true,
+  supersedes_id: true,
+  superseded_by: true,
+  created_at: true,
+  updated_at: true,
+};
+
+const memoryProposal: Record<keyof MemoryProposal, true> = {
+  id: true,
+  run_id: true,
+  memory_type: true,
+  payload: true,
+  evidence: true,
+  status: true,
+  scope_work_id: true,
+  scope_document_id: true,
+  source_note_id: true,
+  decided_at: true,
+  created_at: true,
+};
+
+const concept: Record<keyof Concept, true> = {
+  id: true,
+  work_id: true,
+  canonical_name: true,
+  aliases: true,
+  status: true,
+  cards: true,
+  open_questions: true,
+  mentions: true,
+};
+
 const lists = {
   health,
   capabilities,
@@ -495,6 +539,9 @@ const lists = {
   studyMessage,
   studyRun,
   studyRunCreated,
+  memory,
+  memoryProposal,
+  concept,
 };
 
 export const payloadKeys: Record<string, string[]> = Object.fromEntries(

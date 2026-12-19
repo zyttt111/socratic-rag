@@ -54,6 +54,7 @@ class _BatchOutcome:
     stop: AgentLoopResult | None = None
     consecutive_failures: int = 0
     evidence_span_ids: tuple[str, ...] = ()
+    memory_proposal_ids: tuple[str, ...] = ()
 
 
 def build_initial_messages(request: AgentLoopRequest) -> list[dict[str, Any]]:
@@ -154,6 +155,31 @@ def _context_block(request: AgentLoopRequest) -> str:
             "综合使用 frame=comparison/synthesis 且 claim_type=ai_interpretation；"
             "缺失作者必须在 unresolved_issues 中明确声明，不得借用他人证据。"
         )
+    # M15（v1.14）：召回上下文（只含 active 记忆的最小字段）；记忆是辅助上下文，
+    # 不得绕过当前问题的原文证据门禁。
+    if request.learner_memory:
+        lines = ["\n已确认的学习记忆（仅作辅助上下文，不得替代原文证据；引用原文仍须走工具）："]
+        for item in request.learner_memory[:8]:
+            kind = item.get("memory_type")
+            if kind == "concept_card":
+                summary = item.get("ai_summary") or ""
+                paraphrase = item.get("learner_paraphrase") or ""
+                lines.append(
+                    f"- 概念卡「{item.get('concept_name') or ''}」：AI 摘要={summary}；用户复述={paraphrase}"
+                )
+            elif kind == "misconception":
+                lines.append(
+                    f"- 误解：{item.get('summary') or ''}（纠正：{item.get('correction') or '无'}）"
+                )
+            elif kind == "open_question":
+                lines.append(f"- 未决问题：{item.get('question') or ''}")
+            elif kind == "learner_note":
+                lines.append(f"- 学习者笔记：{item.get('text') or ''}")
+            elif kind == "teaching_preference":
+                lines.append(
+                    f"- 教学偏好：{item.get('preference') or ''}={item.get('value') or ''}"
+                )
+        base += "\n".join(lines)
     return base
 
 
@@ -316,6 +342,7 @@ class AgentLoop:
         consecutive_failures = 0
         exhausted_strategies: set[str] = set(request.exhausted_strategies)
         evidence_span_ids: list[str] = []
+        memory_proposal_ids: list[str] = []
         usage: dict[str, int | float] = {}
         steps = 0
 
@@ -330,6 +357,10 @@ class AgentLoop:
         if request.mode == StudyMode.CLOSE_READ:
             tool_context = replace(
                 tool_context, next_passage_available=request.next_passage_available
+            )
+        if request.evidence_whitelist is not None:
+            tool_context = replace(
+                tool_context, evidence_whitelist=frozenset(request.evidence_whitelist)
             )
 
         for step in range(self.settings.agent_max_steps):
@@ -371,6 +402,7 @@ class AgentLoop:
                     steps=steps,
                     usage=usage,
                     exhausted_strategies=sorted(exhausted_strategies),
+                    memory_proposal_ids=memory_proposal_ids,
                 )
 
             calls = _normalize_tool_calls(response, step)
@@ -390,8 +422,18 @@ class AgentLoop:
             evidence_span_ids.extend(
                 span for span in outcome.evidence_span_ids if span not in evidence_span_ids
             )
+            memory_proposal_ids.extend(
+                proposal_id
+                for proposal_id in outcome.memory_proposal_ids
+                if proposal_id not in memory_proposal_ids
+            )
             if outcome.stop is not None:
-                return outcome.stop
+                stop = outcome.stop
+                if memory_proposal_ids:
+                    stop = stop.model_copy(
+                        update={"memory_proposal_ids": list(memory_proposal_ids)}
+                    )
+                return stop
 
             if consecutive_failures >= self.settings.agent_max_tool_failures:
                 return _failed(
@@ -423,6 +465,7 @@ class AgentLoop:
     ) -> _BatchOutcome:
         """串行执行一批工具调用；返回停止结果、累计失败数与新证据。"""
         new_evidence: list[str] = []
+        new_proposals: list[str] = []
         for call in calls:
             if self.cancel_token.cancelled:
                 return _BatchOutcome(
@@ -453,7 +496,20 @@ class AgentLoop:
             result = await self.tools.execute(
                 name,
                 call.get("arguments"),
-                context=replace(tool_context, step=steps - 1),
+                context=replace(
+                    tool_context,
+                    step=steps - 1,
+                    **(
+                        {
+                            "evidence_whitelist": frozenset(
+                                [*evidence_span_ids, *new_evidence]
+                            )
+                        }
+                        if name == "propose_memory_write"
+                        and tool_context.evidence_whitelist is None
+                        else {}
+                    ),
+                ),
                 cancel_token=self.cancel_token,
             )
             messages.append(_tool_turn(call, result))
@@ -464,6 +520,10 @@ class AgentLoop:
                     span_id = result.data.get("span_id")
                     if isinstance(span_id, str) and span_id not in new_evidence:
                         new_evidence.append(span_id)
+                if name == "propose_memory_write" and isinstance(result.data, dict):
+                    proposal_id = result.data.get("proposal_id")
+                    if isinstance(proposal_id, str) and proposal_id not in new_proposals:
+                        new_proposals.append(proposal_id)
                 continue
 
             code = result.error.code
@@ -494,7 +554,9 @@ class AgentLoop:
             consecutive_failures += 1
 
         return _BatchOutcome(
-            consecutive_failures=consecutive_failures, evidence_span_ids=tuple(new_evidence)
+            consecutive_failures=consecutive_failures,
+            evidence_span_ids=tuple(new_evidence),
+            memory_proposal_ids=tuple(new_proposals),
         )
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:

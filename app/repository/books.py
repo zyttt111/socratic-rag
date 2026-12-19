@@ -565,18 +565,10 @@ def upsert_position(
 
 
 def _mark_json_evidence_stale(items: list | None, span_ids: set[str]) -> tuple[list | None, bool]:
-    if not items:
-        return items, False
-    changed = False
-    updated: list = []
-    for item in items:
-        if isinstance(item, dict):
-            item = dict(item)
-            if item.get("span_id") in span_ids and item.get("status") != "evidence_stale":
-                item["status"] = "evidence_stale"
-                changed = True
-        updated.append(item)
-    return updated, changed
+    """兼容旧字符串列表与 M15 对象列表（D94）；规则由 `app/services/memory.py` 统一。"""
+    from app.services.memory import mark_evidence_stale as _mark_evidence
+
+    return _mark_evidence(items, span_ids)
 
 
 def mark_evidence_stale(session: Session, span_ids: set[str]) -> int:

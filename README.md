@@ -59,7 +59,7 @@
 | LangGraph Study Graph 与 Checkpoint | 可用（`STUDY_GRAPH_ENABLED=true` 切换） | 节点编排、中断与恢复、checkpoint、graph trace、repair ≤2 |
 | 结构化回答校验与引文渲染 | 可用 | `StudyAnswer` / `Claim` 白名单校验、CitationRenderer、支持度徽章 |
 | 教学模式（`locate` / `close_read` / `socratic` / `compare`） | 可用 | 四套 prompt、Socratic hint_level 0–4 与显式退出、Close Read 不续编、compare 分作者与缺失作者 |
-| 记忆提案 / 批准 / 召回 | 计划（表结构已预留） | 设计为"提案 → 用户确认 → 可撤销"，尚未实现 API |
+| 记忆与概念卡 | 可用 | 提案 → 批准/编辑后批准/拒绝/取消 → `active`；修订保留历史（`superseded`）、撤销不再召回；按 Work 过滤召回；笔记「提升为记忆」；概念卡 AI 摘要与用户复述分字段；导出带 `schema_version`；`get_learner_memory` / `propose_memory_write` 工具；`/memories`、`/concepts` 页面与阅读页记忆面板 |
 | MOBI 转换 | 计划（需 Calibre） | 目前仅做格式嗅探，不实现转换 |
 | 评测黄金集 | 计划 | `evals/` 目录已预留 |
 
@@ -241,9 +241,9 @@ evals/           评测用例与基线（预留）
 
 后续方向：
 
-1. 记忆提案、用户确认、撤销与新会话召回；
-2. 基于 Calibre 的 MOBI 导入；
-3. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）。
+1. 基于 Calibre 的 MOBI 导入（M16）；
+2. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）；
+3. 真实模型端点联调与浏览器人工验收。
 
 ## 参与贡献
 
