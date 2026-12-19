@@ -502,3 +502,87 @@ def test_build_final_payload_reports_missing_authors():
     )
     assert payload["missing_authors"] == ["plato"]
     assert payload["evidence_groups"][0]["coverage"] == "not_in_library"
+
+
+def test_compare_synthesis_claim_must_be_ai_interpretation():
+    plato = _packet([_item("span_p", author_key="plato")], author_key="plato")
+    zhuang = _packet([_item("span_z", author_key="zhuang")], author_key="zhuang")
+    answer = _answer(
+        claims=[
+            Claim(
+                text="两者都把表象当作不真实的。",
+                claim_type="textual_fact",
+                frame="synthesis",
+                evidence_span_ids=["span_p", "span_z"],
+            )
+        ]
+    )
+    result = output_service.validate_answer(
+        answer, evidence_packets=[plato, zhuang], mode=StudyMode.COMPARE
+    )
+    assert result.ok is False
+    assert "synthesis_type_mismatch" in _codes(result)
+
+
+def test_compare_claim_outside_requested_authors_is_rejected():
+    plato = _packet([_item("span_p", author_key="plato")], author_key="plato")
+    zhuang = _packet([_item("span_z", author_key="zhuang")], author_key="zhuang")
+    answer = _answer(
+        claims=[
+            Claim(
+                text="综合",
+                claim_type="ai_interpretation",
+                frame="synthesis",
+                evidence_span_ids=["span_p", "span_z"],
+            )
+        ]
+    )
+    from app.services.teaching import TeachingValidationContext
+
+    result = output_service.validate_answer(
+        answer,
+        evidence_packets=[plato, zhuang],
+        mode=StudyMode.COMPARE,
+        teaching_context=TeachingValidationContext(requested_authors=("plato",)),
+    )
+    assert result.ok is False
+    assert "synthesis_out_of_scope" in _codes(result)
+
+
+def test_socratic_open_question_only_answer_is_allowed_without_evidence():
+    packet = _packet([_item("span_1")])
+    answer = _answer(
+        claims=[
+            Claim(
+                text="你认为火光象征什么？",
+                claim_type="open_question",
+                author_key="plato",
+                evidence_span_ids=[],
+            )
+        ]
+    )
+    from app.services.teaching import TeachingValidationContext
+
+    ok = output_service.validate_answer(
+        answer,
+        evidence_packets=[packet],
+        mode=StudyMode.SOCRATIC,
+        teaching_context=TeachingValidationContext(hint_level=0),
+    )
+    assert ok.ok is True
+
+    # 非 open_question 的回答仍要求证据
+    bad = _answer(
+        claims=[
+            Claim(
+                text="洞穴寓言讲的是理念世界。",
+                claim_type="ai_interpretation",
+                author_key="plato",
+                evidence_span_ids=[],
+            )
+        ]
+    )
+    rejected = output_service.validate_answer(
+        bad, evidence_packets=[packet], mode=StudyMode.LOCATE
+    )
+    assert "answered_without_evidence" in _codes(rejected)

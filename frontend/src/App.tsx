@@ -4,6 +4,7 @@ import { errorText } from "./api/client";
 import { useCapabilities, useHealth } from "./api/queries";
 import LibraryPage from "./features/library/LibraryPage";
 import ReaderPage from "./features/reader/ReaderPage";
+import StudyPage from "./features/study/StudyPage";
 import { useReaderStore } from "./features/reader/readerStore";
 
 function NotFound() {
@@ -23,6 +24,7 @@ export function AppRoutes() {
       <Route path="/" element={<Navigate to="/library" replace />} />
       <Route path="/library" element={<LibraryPage />} />
       <Route path="/read/:documentId" element={<ReaderPage />} />
+      <Route path="/study" element={<StudyPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );
@@ -79,6 +81,7 @@ export default function App() {
         </Link>
         <nav aria-label="主导航">
           <Link to="/library">书库</Link>
+          <Link to="/study">对比</Link>
         </nav>
       </header>
       <div className="app-main">

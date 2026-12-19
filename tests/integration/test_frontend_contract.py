@@ -193,6 +193,50 @@ def _record(api: TestClient) -> dict[str, list[str]]:
         f"/api/v1/study/sessions/{payloads['studySession']['id']}/messages"
     ).json()["items"]
     payloads["studyMessage"] = messages[-1]
+
+    # M14 教学模式（close_read）响应形状
+    close_anchor = _anchor_for(document_id)
+    manager.set_gateway_factory(
+        lambda: FakeModelGateway(
+            responses=[
+                ModelResponse(
+                    assistant_message={"role": "assistant", "content": "草稿回答"},
+                    finish_reason="stop",
+                )
+            ]
+        )
+    )
+    close_session = api.post(
+        "/api/v1/study/sessions",
+        json={
+            "anchor": close_anchor.model_dump(mode="json"),
+            "scope": {"document_ids": [document_id]},
+            "mode": "close_read",
+        },
+    ).json()
+    close_run = api.post(
+        "/api/v1/study/runs",
+        json={
+            "session_id": close_session["id"],
+            "query": "逐句解释当前段落",
+            "mode": "close_read",
+            "anchor": close_anchor.model_dump(mode="json"),
+        },
+    )
+    assert close_run.status_code == 202, close_run.text
+    close_run_id = close_run.json()["run_id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        view = api.get(f"/api/v1/study/runs/{close_run_id}").json()
+        if view["status"] in {"completed", "failed", "cancelled"}:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("close_read run did not reach terminal state")
+    payloads["studyRun"] = view
+    payloads["studyMessage"] = api.get(
+        f"/api/v1/study/sessions/{close_session['id']}/messages"
+    ).json()["items"][-1]
     return {name: sorted(payload) for name, payload in payloads.items()}
 
 

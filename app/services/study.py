@@ -48,12 +48,22 @@ from app.repository.models import StudyMessage, StudyRun, StudySession
 from app.retrieval import context as context_service
 from app.services import citation_renderer
 from app.services import evidence as evidence_service
+from app.services import teaching as teaching_service
 from app.services.errors import ServiceError
 
 logger = logging.getLogger("app.services.study")
 
-# M11 只有 locate 的 prompt（其余模式在 M14 提供，D62）。
-M11_MODES: frozenset[StudyMode] = frozenset({StudyMode.LOCATE})
+# M14（v1.13）：四套 prompt 全部接入（locate/close_read/socratic/compare）。
+SUPPORTED_MODES: frozenset[StudyMode] = frozenset(
+    {
+        StudyMode.LOCATE,
+        StudyMode.CLOSE_READ,
+        StudyMode.SOCRATIC,
+        StudyMode.COMPARE,
+    }
+)
+# 兼容旧导入名（M11 时期只有 locate）。
+M11_MODES = SUPPORTED_MODES
 
 _MODE_PROMPT_STEM: dict[StudyMode, str] = {
     StudyMode.LOCATE: "locate",
@@ -243,10 +253,10 @@ def submit_run(
     if not query:
         raise ServiceError("INVALID_ARGUMENTS", "问题不能为空。", 422)
     mode = body.mode or StudyMode(study_session.mode)
-    if mode not in M11_MODES:
+    if mode not in SUPPORTED_MODES:
         raise ServiceError(
             "INVALID_ARGUMENTS",
-            f"模式 {mode.value} 尚未接入（当前仅支持 locate）。",
+            f"模式 {mode.value} 尚未接入。",
             422,
             {"mode": mode.value, "reason": "mode_not_available"},
         )
@@ -257,32 +267,50 @@ def submit_run(
             409,
         )
 
-    anchor = _normalize_anchor(session, body.anchor)
-    if anchor is None:
-        stored = (
-            ReadingAnchor.model_validate(study_session.user_anchor)
-            if study_session.user_anchor
-            else None
-        )
-        anchor = _normalize_anchor(session, stored) if stored is not None else None
-    if anchor is None:
-        raise ServiceError(
-            "CONTEXT_REQUIRED",
-            "阅读模式需要先给出当前段落 Anchor。",
-            422,
-            {"missing": ["anchor"]},
-        )
     stored_scope = BookScope.model_validate(study_session.scope_json or {})
-    scope = _normalize_scope(session, anchor, body.scope or stored_scope)
-
-    if study_session.user_anchor != anchor.model_dump(mode="json"):
-        study_session.user_anchor = anchor.model_dump(mode="json")
-        study_session.scope_json = scope.model_dump(mode="json")
+    requested_scope = body.scope or stored_scope
+    if mode == StudyMode.COMPARE:
+        # 14.5：compare 不要求 Anchor；未点名作者不得猜测，返回可选作者列表。
+        anchor = None
+        scope = BookScope(
+            document_ids=list(requested_scope.document_ids or []),
+            work_ids=list(requested_scope.work_ids or []),
+            author_keys=list(requested_scope.author_keys or []),
+            source_roles=list(requested_scope.source_roles) or [SourceRole.PRIMARY_TEXT],
+        )
+        if not scope.author_keys and not (body.client_context or {}).get("discussion_mode"):
+            authors = teaching_service.available_authors(session)
+            raise ServiceError(
+                "CONTEXT_REQUIRED",
+                "跨作者对比需要点名作者（author_keys）。",
+                422,
+                {"missing": ["author_keys"], "available_authors": authors},
+            )
+    else:
+        anchor = _normalize_anchor(session, body.anchor)
+        if anchor is None:
+            stored = (
+                ReadingAnchor.model_validate(study_session.user_anchor)
+                if study_session.user_anchor
+                else None
+            )
+            anchor = _normalize_anchor(session, stored) if stored is not None else None
+        if anchor is None:
+            raise ServiceError(
+                "CONTEXT_REQUIRED",
+                "阅读模式需要先给出当前段落 Anchor。",
+                422,
+                {"missing": ["anchor"]},
+            )
+        scope = _normalize_scope(session, anchor, requested_scope)
+        if study_session.user_anchor != anchor.model_dump(mode="json"):
+            study_session.user_anchor = anchor.model_dump(mode="json")
+            study_session.scope_json = scope.model_dump(mode="json")
 
     request = {
         "query": query,
         "mode": mode.value,
-        "anchor": anchor.model_dump(mode="json"),
+        "anchor": anchor.model_dump(mode="json") if anchor is not None else None,
         "scope": scope.model_dump(mode="json"),
         "client_context": body.client_context or {},
     }
@@ -299,7 +327,7 @@ def submit_run(
         run_id=run.id,
         role="user",
         content={"text": query},
-        anchor=anchor.model_dump(mode="json"),
+        anchor=anchor.model_dump(mode="json") if anchor is not None else None,
         origin="user",
     )
     session.commit()
@@ -333,6 +361,53 @@ def _draft_message_text(answer: Any) -> str:
     return ""
 
 
+def _build_teaching_for_mode(
+    mode: StudyMode,
+    *,
+    teaching_context: dict[str, Any] | None,
+    packets: list[EvidencePacket],
+    discussion_mode: bool = False,
+) -> dict[str, Any] | None:
+    if discussion_mode:
+        return None
+    context = dict(teaching_context or {})
+    requested = (
+        list(context.get("requested_authors") or [])
+        if mode == StudyMode.COMPARE
+        else []
+    )
+    return teaching_service.build_teaching(
+        mode,
+        hint_level=context.get("hint_level"),
+        socratic_exited=bool(context.get("socratic_exited")),
+        close_read_next_available=bool(context.get("next_passage_available", True)),
+        requested_authors=requested,
+        missing_authors=teaching_service.missing_authors_from_packets(packets),
+    )
+
+
+def _declare_missing_authors(
+    final_payload: dict[str, Any], packet: EvidencePacket, mode: StudyMode
+) -> dict[str, Any]:
+    if mode != StudyMode.COMPARE:
+        return final_payload
+    missing = teaching_service.missing_authors_from_packets([packet])
+    if not missing:
+        return final_payload
+    current = list(final_payload.get("missing_authors") or [])
+    for key in missing:
+        if key not in current:
+            current.append(key)
+    final_payload["missing_authors"] = current
+    warnings = list(final_payload.get("warnings") or [])
+    for key in current:
+        message = f"missing_author:{key}"
+        if message not in warnings:
+            warnings.append(message)
+    final_payload["warnings"] = warnings
+    return final_payload
+
+
 def _validate_draft_answer(
     session: Session,
     *,
@@ -342,6 +417,7 @@ def _validate_draft_answer(
     anchor: ReadingAnchor | None,
     mode: StudyMode,
     discussion_requested: bool = False,
+    teaching_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """M13a 直接 Loop 路径：解析并校验最终 draft（spec 11.11）。"""
     text = str((result.message or {}).get("content") or "").strip()
@@ -405,6 +481,7 @@ def _validate_draft_answer(
         span_integrity=inspection.integrity,
         known_span_ids=inspection.known_span_ids,
         discussion_requested=discussion_requested,
+        teaching_context=teaching_service.validation_context_from(teaching_context),
     )
     if not validation.ok:
         return {
@@ -437,13 +514,21 @@ def _validate_draft_answer(
         }
     citations_json = [citation.model_dump(mode="json") for citation in citations]
     citations_evidence = _evidence_citations(session, referenced, scope) if referenced else []
+    teaching = _build_teaching_for_mode(
+        mode,
+        teaching_context=teaching_context,
+        packets=[packet],
+        discussion_mode=bool(answer.discussion_mode or answer.general_discussion is not None),
+    )
     final_payload = output_service.build_final_payload(
         run_id=run_id,
         answer=answer,
         evidence_packets=[packet],
         mode=mode,
         citations=citations_json,
+        teaching=teaching,
     )
+    final_payload = _declare_missing_authors(final_payload, packet, mode)
     return {
         "ok": True,
         "answer": answer,
@@ -483,15 +568,35 @@ def _load_loop_inputs(session: Session, run_id: str) -> tuple[StudyRun, AgentLoo
     )
     scope = BookScope.model_validate(request.get("scope") or {})
     client_context = dict(request.get("client_context") or {})
+    mode = StudyMode(request.get("mode") or StudyMode.LOCATE.value)
+    teaching_context = teaching_service.teaching_context_for_run(
+        session,
+        mode=mode,
+        query=str(request.get("query") or ""),
+        anchor=anchor,
+        scope=scope,
+        session_id=run.session_id,
+        client_context=client_context,
+        run_id=run.id,
+    )
     return run, AgentLoopRequest(
         question=str(request.get("query") or ""),
-        mode=StudyMode(request.get("mode") or StudyMode.LOCATE.value),
+        mode=mode,
         anchor=anchor,
         scope=scope,
         history=_history_for(session, run.session_id, run.id),
         session_id=run.session_id,
         discussion_mode=bool(client_context.get("discussion_mode")),
         expand_retrieval=bool(client_context.get("expand_retrieval")),
+        hint_level=(
+            int(teaching_context.get("hint_level") or 0)
+            if mode == StudyMode.SOCRATIC
+            else None
+        ),
+        socratic_exited=bool(teaching_context.get("socratic_exited")),
+        continuation_requested=bool(teaching_context.get("continuation_requested")),
+        next_passage_available=bool(teaching_context.get("next_passage_available", True)),
+        requested_authors=list(teaching_context.get("requested_authors") or []),
     )
 
 
@@ -531,6 +636,19 @@ async def execute_run(
 
     if gateway is None:
         result = AgentLoopResult(status="failed", error_code="PROVIDER_UNAVAILABLE", steps=0)
+    elif (
+        loop_request.mode == StudyMode.CLOSE_READ
+        and loop_request.continuation_requested
+        and not loop_request.next_passage_available
+        and not loop_request.discussion_mode
+    ):
+        # M14：close_read 不续编 —— 当前段之后没有后续原文，直接 needs_user_input。
+        result = AgentLoopResult(
+            status="needs_user_input",
+            error_code="NO_EVIDENCE",
+            error_details={"reason": "continuation_not_available"},
+            steps=0,
+        )
     elif getattr(settings, "study_graph_enabled", False):
         await _execute_graph(
             run_id,
@@ -873,6 +991,7 @@ def _validated_message_content(
         "evidence_span_ids": list(evidence_span_ids),
         "claim_count": len(final_payload.get("answer_blocks") or []),
         "answer_blocks": list(final_payload.get("answer_blocks") or []),
+        "teaching": final_payload.get("teaching"),
         "discussion_mode": discussion_mode,
         "disclaimer": disclaimer,
         "steps": steps,
@@ -930,6 +1049,16 @@ def _finish_run(
         mode = StudyMode((run.request_json or {}).get("mode") or StudyMode.LOCATE.value)
         client_context = dict((run.request_json or {}).get("client_context") or {})
         discussion_requested = bool(client_context.get("discussion_mode"))
+        teaching_context = teaching_service.teaching_context_for_run(
+            session,
+            mode=mode,
+            query=str((run.request_json or {}).get("query") or ""),
+            anchor=anchor,
+            scope=scope,
+            session_id=run.session_id,
+            client_context=client_context,
+            run_id=run.id,
+        )
         try:
             citations = _evidence_citations(session, result.evidence_span_ids, scope)
         except ServiceError:
@@ -948,19 +1077,30 @@ def _finish_run(
                 )
             except ServiceError:
                 packet = EvidencePacket(anchor=None, scope=scope, groups=[], section_context=[])
+            missing_authors = list(packet.missing_authors)
+            warnings = [code]
+            if code == "NO_EVIDENCE" and teaching_context.get("continuation_requested"):
+                warnings = [code, "continuation_not_available"]
+            teaching = _build_teaching_for_mode(
+                mode,
+                teaching_context=teaching_context,
+                packets=[packet],
+                discussion_mode=discussion_requested,
+            )
             final_payload = {
                 "run_id": run_id,
                 "status": AnswerStatus.NEEDS_USER_INPUT.value,
                 "answer_blocks": [],
                 "evidence_groups": [g.model_dump(mode="json") for g in packet.groups],
                 "citations": citations,
-                "teaching": None,
+                "teaching": teaching,
                 "discussion_mode": False,
-                "missing_authors": list(packet.missing_authors),
+                "missing_authors": missing_authors,
                 "memory_proposals": [],
-                "warnings": [code],
+                "warnings": warnings,
                 "error_code": code,
             }
+            final_payload = _declare_missing_authors(final_payload, packet, mode)
         elif result.status == "draft":
             validated = _validate_draft_answer(
                 session,
@@ -970,6 +1110,7 @@ def _finish_run(
                 anchor=anchor,
                 mode=mode,
                 discussion_requested=discussion_requested,
+                teaching_context=teaching_context,
             )
             if validated["ok"]:
                 final_payload = validated["final_payload"]
@@ -1548,10 +1689,10 @@ def general_discussion_run(
     request = dict(run.request_json or {})
     mode_value = str(request.get("mode") or StudyMode.LOCATE.value)
     mode = StudyMode(mode_value)
-    if mode not in M11_MODES:
+    if mode not in SUPPORTED_MODES:
         raise ServiceError(
             "INVALID_ARGUMENTS",
-            f"模式 {mode.value} 尚未接入（当前仅支持 locate）。",
+            f"模式 {mode.value} 尚未接入。",
             422,
             {"mode": mode.value, "reason": "mode_not_available"},
         )
@@ -1629,6 +1770,7 @@ def trace_for_run(
 
 __all__ = [
     "M11_MODES",
+    "SUPPORTED_MODES",
     "cancel_run",
     "create_or_get_session",
     "events_url_for",

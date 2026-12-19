@@ -1274,3 +1274,56 @@ a.shelf-title:hover {
   font-size: 0.8rem;
   color: var(--muted);
 }
+
+/* M14：教学模式与跨作者对比 */
+.study-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.chip {
+  border: 1px solid #c9c2b4;
+  border-radius: 999px;
+  background: transparent;
+  padding: 2px 10px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.chip-active {
+  background: #4f6247;
+  border-color: #4f6247;
+  color: #fff;
+}
+
+.hint-badge {
+  background: #e8dcc0;
+  color: #5b4a2a;
+}
+
+.study-page {
+  height: 100%;
+  overflow-y: auto;
+}
+
+.study-page-inner {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 16px 20px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.compare-authors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.compare-missing {
+  color: #8a4b2a;
+}

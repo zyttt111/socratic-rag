@@ -81,6 +81,9 @@ class ToolContext:
     settings: Settings | None = None
     cancel_token: CancellationToken | None = None
     step: int | None = None  # M10 Loop 的当前轮次，仅供事件与日志定位
+    # M14（v1.13）：教学模式上下文（Socratic 提示级别 / Close Read 是否有后续原文）。
+    hint_level: int | None = None
+    next_passage_available: bool | None = None
 
     @property
     def effective_settings(self) -> Settings:
@@ -201,7 +204,7 @@ def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSp
         )
 
     def neighbors(session: Session, args: ReadNeighborsArgs, context: ToolContext) -> NeighborResult:
-        return context_service.read_neighbors(
+        result = context_service.read_neighbors(
             session,
             document_id=args.document_id,
             block_id=args.block_id,
@@ -210,6 +213,22 @@ def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSp
             include_notes=args.include_notes,
             max_chars=args.max_chars,
         )
+        # M14：close_read 不续编 —— 相邻查询已覆盖到文末时显式告知模型没有后续原文。
+        if context.next_passage_available is False and not result.has_more_after:
+            anchor_pos = next(
+                (
+                    index
+                    for index, block in enumerate(result.blocks)
+                    if block.is_anchor
+                ),
+                None,
+            )
+            has_after = anchor_pos is not None and anchor_pos < len(result.blocks) - 1
+            if not has_after:
+                note = "当前段落之后没有后续原文，不得续编或生成“下一段”的原文。"
+                if note not in result.messages:
+                    result.messages.append(note)
+        return result
 
     def mentions(
         session: Session, args: FindConceptMentionsArgs, context: ToolContext

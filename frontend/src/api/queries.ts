@@ -351,6 +351,31 @@ export function useStudySession(anchor: StudyAnchorBody | null, mode = "locate")
   });
 }
 
+/** M14：跨作者对比会话（书库范围，无 Anchor）按 `(mode, author_keys)` 幂等创建。 */
+export function useCompareStudySession(authorKeys: string[]) {
+  const key = [...authorKeys].sort().join(",");
+  return useQuery({
+    queryKey: ["study-session", "compare", key] as const,
+    queryFn: () =>
+      api.post<StudySession>("/study/sessions", {
+        anchor: null,
+        scope: { document_ids: [], author_keys: authorKeys },
+        mode: "compare",
+      }),
+    enabled: authorKeys.length > 0,
+    staleTime: Infinity,
+  });
+}
+
+export function useAvailableAuthors(enabled = true) {
+  return useQuery({
+    queryKey: ["authors"] as const,
+    queryFn: () => api.get<{ items: Author[] }>("/authors"),
+    select: (data) => data?.items ?? [],
+    enabled,
+  });
+}
+
 export function useStudyMessages(sessionId: string | null) {
   return useQuery({
     queryKey: ["study-messages", sessionId] as const,
@@ -394,7 +419,8 @@ export function useCreateStudyRun() {
       session_id: string;
       query: string;
       mode: string;
-      anchor: StudyAnchorBody;
+      anchor: StudyAnchorBody | null;
+      scope?: { document_ids: string[]; author_keys: string[] };
       client_context?: Record<string, unknown>;
     }) => api.post<StudyRunCreated>("/study/runs", body),
   });

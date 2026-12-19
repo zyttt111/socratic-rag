@@ -483,6 +483,8 @@ export interface StudyInterruptCandidate {
   section_id?: string | null;
   block_id?: string | null;
   section_path?: string[];
+  author_key?: string | null;
+  author_name?: string | null;
 }
 
 export interface StudyInterrupt {
@@ -491,6 +493,22 @@ export interface StudyInterrupt {
   candidates: StudyInterruptCandidate[];
   missing: string[];
   prompt: string;
+}
+
+/** M14：教学模式相关 payload（socratic hint_level / close_read 续读 / compare 作者）。 */
+export interface StudyTeaching {
+  mode: string;
+  hint_level?: number;
+  next_hint_level?: number;
+  socratic_exited?: boolean;
+  next_passage_available?: boolean;
+  requested_authors?: string[];
+  missing_authors?: string[];
+}
+
+export interface AvailableAuthor {
+  author_key: string;
+  author_name: string;
 }
 
 export interface StudyRunCreated {

@@ -19,6 +19,7 @@ import type {
   StudyAnswerBlock,
   StudyInterrupt,
   StudyMessage,
+  StudyTeaching,
   SupportLevel,
 } from "../../api/types";
 import { StudyInterruptCard } from "./StudyInterruptCard";
@@ -38,6 +39,28 @@ interface Props {
   documentId: string;
   document: DocumentDetail | undefined;
   onOpenAnchor: (target: NoteAnchorTarget) => void;
+}
+
+const MODE_LABELS: Record<string, string> = {
+  locate: "定位原文",
+  close_read: "逐句精读",
+  socratic: "苏格拉底",
+};
+
+const HINT_LABELS: Record<number, string> = {
+  0: "只提一个诊断问题",
+  1: "指出需要重读的句子",
+  2: "提示关键词或论证关系",
+  3: "给出部分解释",
+  4: "完整参考解释",
+};
+
+function asTeaching(value: unknown): StudyTeaching | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const record = value as { mode?: unknown };
+  return typeof record.mode === "string" ? (value as StudyTeaching) : null;
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -165,6 +188,7 @@ function MessageView({
     disclaimer?: unknown;
     answer_status?: unknown;
     answer_blocks?: unknown;
+    teaching?: unknown;
   };
   const citations = message.citations ?? [];
   if (message.role === "user") {
@@ -216,6 +240,21 @@ function MessageView({
           未经 M13 校验
         </span>
       )}
+      {(() => {
+        const teaching = asTeaching(content.teaching);
+        if (!teaching || teaching.mode !== "socratic") {
+          return null;
+        }
+        const level = teaching.hint_level ?? 0;
+        return (
+          <span
+            className="badge hint-badge"
+            title={HINT_LABELS[level] ?? "苏格拉底提示级别"}
+          >
+            {teaching.socratic_exited ? "已退出苏格拉底 · 完整解释" : `提示级别 ${level}`}
+          </span>
+        );
+      })()}
       {answerBlocks.length > 0 ? (
         <ul className="claim-list" aria-label="回答要点">
           {answerBlocks.map((claim) => (
@@ -266,6 +305,7 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
   const [interrupt, setInterrupt] = useState<StudyInterrupt | null>(null);
   const [interruptError, setInterruptError] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
+  const [mode, setMode] = useState<"locate" | "close_read" | "socratic">("locate");
 
   const studyAnchor = useMemo(() => {
     if (!document || !anchor) {
@@ -274,7 +314,7 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
     return buildAnchor(document, anchor.sectionId, anchor.blockId, anchor.start, anchor.end);
   }, [document, anchor]);
 
-  const sessionQuery = useStudySession(studyAnchor);
+  const sessionQuery = useStudySession(studyAnchor, mode);
   const sessionId = sessionQuery.data?.id ?? null;
   const messagesQuery = useStudyMessages(sessionId);
   const createRun = useCreateStudyRun();
@@ -384,7 +424,7 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
     setInterrupt(null);
     setInterruptError(null);
     createRun.mutate(
-      { session_id: sessionId, query: text, mode: "locate", anchor: studyAnchor },
+      { session_id: sessionId, query: text, mode, anchor: studyAnchor },
       {
         onSuccess: (created) => {
           if (created) {
@@ -494,7 +534,7 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
         {
           session_id: sessionId,
           query: body.query,
-          mode: "locate",
+          mode,
           anchor: studyAnchor,
           ...(body.client_context ? { client_context: body.client_context } : {}),
         },
@@ -508,7 +548,7 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
         },
       );
     },
-    [sessionId, studyAnchor, createRun],
+    [sessionId, studyAnchor, createRun, mode],
   );
 
   const onExpandRetrieval = useCallback(() => {
@@ -641,6 +681,56 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
         </p>
       ) : null}
 
+      <div className="study-mode-row" aria-label="教学模式">
+        {(["locate", "close_read", "socratic"] as const).map((item) => (
+          <button
+            key={item}
+            type="button"
+            className={`chip ${mode === item ? "chip-active" : ""}`}
+            aria-pressed={mode === item}
+            disabled={pending}
+            onClick={() => {
+              setMode(item);
+              setEvents([]);
+              setInterrupt(null);
+              setActiveRunId(null);
+            }}
+          >
+            {MODE_LABELS[item]}
+          </button>
+        ))}
+        {mode === "socratic" ? (
+          <button
+            type="button"
+            className="link-button"
+            disabled={pending || !anchor || !sessionId}
+            onClick={() => {
+              setMode("socratic");
+              if (sessionId && studyAnchor) {
+                const text = "请直接解释当前段落";
+                setRunError(null);
+                setEvents([]);
+                setStreamError(false);
+                setPolledTerminal(null);
+                setInterrupt(null);
+                createRun.mutate(
+                  { session_id: sessionId, query: text, mode: "socratic", anchor: studyAnchor },
+                  {
+                    onSuccess: (created) => {
+                      if (created) {
+                        setActiveRunId(created.run_id);
+                      }
+                    },
+                    onError: (error) => setRunError(errorText(error)),
+                  },
+                );
+              }
+            }}
+          >
+            退出苏格拉底（直接解释）
+          </button>
+        ) : null}
+      </div>
       <form
         className="study-input"
         onSubmit={(event) => {

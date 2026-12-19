@@ -54,10 +54,11 @@
 | 语义 / 混合检索 | 可用（后端，需配置） | OpenAI 兼容 Embedding；RRF 合并；Embedding 不可用时降级为精确检索并如实标注 |
 | 上下文工具与证据包 | 可用（后端） | `resolve_reading_context`、`read_span`、`read_neighbors`、`find_concept_mentions`、EvidencePacket |
 | 模型网关与工具运行时 | 可用（后端） | OpenAI 兼容 / Anthropic Adapter；参数校验、超时、取消、事件记录 |
-| 最小 Agent Loop | 可用（后端，`locate` 切片） | 有限步数、串行工具调用、Observation 回填、连续失败熔断、协作式取消 |
-| 会话 API / SSE / 前端会话面板 | 开发中 | 后端 Agent Loop 已就绪，HTTP 与流式界面尚未接通 |
-| 结构化回答校验与引文渲染 | 计划 | 当前模型草稿明确标记为未经校验 |
-| 教学模式（`close_read` / `socratic`） | 计划 | 当前仅有 `locate` 的 system prompt |
+| 最小 Agent Loop | 可用（后端） | 有限步数、串行工具调用、Observation 回填、连续失败熔断、协作式取消；四模式 |
+| 会话 API / SSE / 前端会话面板 | 可用 | 会话/Run/SSE/取消/resume/trace；前端面板、证据卡跳回、中断卡、拒答卡 |
+| LangGraph Study Graph 与 Checkpoint | 可用（`STUDY_GRAPH_ENABLED=true` 切换） | 节点编排、中断与恢复、checkpoint、graph trace、repair ≤2 |
+| 结构化回答校验与引文渲染 | 可用 | `StudyAnswer` / `Claim` 白名单校验、CitationRenderer、支持度徽章 |
+| 教学模式（`locate` / `close_read` / `socratic` / `compare`） | 可用 | 四套 prompt、Socratic hint_level 0–4 与显式退出、Close Read 不续编、compare 分作者与缺失作者 |
 | 记忆提案 / 批准 / 召回 | 计划（表结构已预留） | 设计为"提案 → 用户确认 → 可撤销"，尚未实现 API |
 | MOBI 转换 | 计划（需 Calibre） | 目前仅做格式嗅探，不实现转换 |
 | 评测黄金集 | 计划 | `evals/` 目录已预留 |
@@ -240,12 +241,9 @@ evals/           评测用例与基线（预留）
 
 后续方向：
 
-1. 会话 API 与 SSE，接通前端会话面板（含取消与重连）；
-2. 结构化回答校验与后端引文渲染（`StudyAnswer` / `Claim` 只允许引用本次证据包内的 Span）；
-3. 教学模式 `locate` / `close_read` / `socratic` 与提示级别；
-4. 记忆提案、用户确认、撤销与新会话召回；
-5. 基于 Calibre 的 MOBI 导入；
-6. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）。
+1. 记忆提案、用户确认、撤销与新会话召回；
+2. 基于 Calibre 的 MOBI 导入；
+3. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）。
 
 ## 参与贡献
 

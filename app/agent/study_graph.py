@@ -39,6 +39,7 @@ from app.repository.db import get_session_factory
 from app.retrieval import context as context_service
 from app.services import citation_renderer
 from app.services import evidence as evidence_service
+from app.services import teaching as teaching_service
 from app.services.errors import ServiceError
 
 logger = logging.getLogger("app.agent.study_graph")
@@ -131,6 +132,10 @@ class GraphTraceWriter:
 
 def after_resolve_context(state: StudyState) -> str:
     return "ask_user" if state.get("context_failed") else "load_learner_context"
+
+
+def after_resolve_scope(state: StudyState) -> str:
+    return "ask_user" if state.get("context_failed") else "run_agent_loop"
 
 
 def after_agent_loop(state: StudyState) -> str:
@@ -268,6 +273,63 @@ def _packets(state: StudyState) -> list[EvidencePacket]:
         return [packet]
 
 
+def _teaching_context(
+    state: StudyState, mode: StudyMode
+) -> dict[str, Any]:
+    """本次 Run 的教学上下文（来自 classify_intent 时写入的 state，缺失时按 state 兜底）。"""
+    return {
+        "hint_level": int(state.get("hint_level") or 0),
+        "socratic_exited": bool(state.get("socratic_exited")),
+        "continuation_requested": bool(state.get("continuation_requested")),
+        "next_passage_available": bool(state.get("next_passage_available", True)),
+        "next_block_id": state.get("next_block_id"),
+        "requested_authors": list(state.get("requested_authors") or []),
+    }
+
+
+def _teaching_for_abstain(
+    state: StudyState, mode: StudyMode, packets: list[EvidencePacket]
+) -> dict[str, Any] | None:
+    if state.get("discussion_requested") or state.get("discussion_mode"):
+        return None
+    return teaching_service.build_teaching(
+        mode,
+        hint_level=int(state.get("hint_level") or 0),
+        socratic_exited=bool(state.get("socratic_exited")),
+        close_read_next_available=bool(state.get("next_passage_available", True)),
+        requested_authors=list(state.get("requested_authors") or []),
+        missing_authors=teaching_service.missing_authors_from_packets(packets),
+    )
+
+
+def _ensure_missing_authors_declared(
+    final_payload: dict[str, Any],
+    packets: list[EvidencePacket],
+    answer: StudyAnswer,
+    mode: StudyMode,
+) -> dict[str, Any]:
+    """对比模式下，缺失作者必须出现在 warnings（缺失作者声明）与 unresolved_issues 中。"""
+    if mode != StudyMode.COMPARE:
+        return final_payload
+    missing = [
+        key
+        for key in teaching_service.missing_authors_from_packets(packets)
+        if key not in final_payload.get("missing_authors", [])
+    ]
+    if missing:
+        final_payload["missing_authors"] = [
+            *final_payload.get("missing_authors", []),
+            *missing,
+        ]
+    warnings = list(final_payload.get("warnings") or [])
+    for key in final_payload.get("missing_authors") or []:
+        message = f"missing_author:{key}"
+        if message not in warnings:
+            warnings.append(message)
+    final_payload["warnings"] = warnings
+    return final_payload
+
+
 def _answer_text(answer: StudyAnswer) -> str:
     parts = [claim.text.strip() for claim in answer.claims if claim.text.strip()]
     if parts:
@@ -296,10 +358,52 @@ def _evidence_for_prompt(state: StudyState) -> str:
     return json.dumps(items, ensure_ascii=False)
 
 
+_MODE_PROMPT_STEM: dict[str, str] = {
+    StudyMode.LOCATE.value: "locate",
+    StudyMode.CLOSE_READ.value: "close_read",
+    StudyMode.SOCRATIC.value: "socratic",
+    StudyMode.COMPARE.value: "compare",
+}
+
+
 def _structured_messages(state: StudyState, *, repair: bool = False) -> list[dict[str, Any]]:
-    system = load_prompt("locate_system")
+    mode = str(state.get("mode") or StudyMode.LOCATE.value)
+    stem = _MODE_PROMPT_STEM.get(mode, "locate")
+    system = load_prompt(f"{stem}_system")
     question = str(state.get("user_query") or "")
     context = _evidence_for_prompt(state)
+    mode_context: list[str] = []
+    if mode == StudyMode.SOCRATIC.value:
+        if state.get("socratic_exited"):
+            mode_context.append(
+                "模式要求（苏格拉底）：用户已明确请求直接解释（退出苏格拉底模式），"
+                "可直接给出完整参考解释；仍须以工具返回的证据为准。"
+            )
+        else:
+            level = int(state.get("hint_level") or 0)
+            mode_context.append(
+                f"模式要求（苏格拉底）：当前 hint_level={level}，只能按该级别提示，"
+                "不得提前给出更高层级的完整解释。"
+            )
+    elif mode == StudyMode.CLOSE_READ.value:
+        if state.get("next_passage_available", True):
+            mode_context.append(
+                "模式要求（逐句精读）：按输出顺序解释当前段；用户确认后再进入后续段落，"
+                "不得自行续编后续原文。"
+            )
+        else:
+            mode_context.append(
+                "模式要求（逐句精读）：当前段落之后没有后续原文，不得续编或生成“下一段”的"
+                "原文；如用户要求继续，必须明确说明没有后续原文。"
+            )
+    elif mode == StudyMode.COMPARE.value:
+        mode_context.append(
+            "模式要求（跨作者对比）：按作者分组给出 Claim，per_author 的 author_key 必须"
+            "属于点名作者；综合使用 frame=comparison/synthesis 且 claim_type=ai_interpretation；"
+            "缺失作者必须在 unresolved_issues 中明确声明，不得借用他人证据。"
+        )
+    if mode_context:
+        context = context + "\n\n" + "\n".join(mode_context)
     if state.get("discussion_requested") or state.get("discussion_mode"):
         context = (
             context
@@ -383,12 +487,40 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         intent = mode
         if client_context.get("discussion_mode"):
             intent = "general_discussion_request"
-        return {
+        update: dict[str, Any] = {
             "intent": intent,
             "discussion_mode": bool(client_context.get("discussion_mode")),
             "discussion_requested": bool(client_context.get("discussion_mode")),
             "expand_retrieval": bool(client_context.get("expand_retrieval")),
         }
+        if intent != "general_discussion_request":
+            anchor = (
+                ReadingAnchor.model_validate(state["anchor"]) if state.get("anchor") else None
+            )
+            scope = BookScope.model_validate(state.get("scope") or {})
+            with _session() as session:
+                derived = teaching_service.teaching_context_for_run(
+                    session,
+                    mode=StudyMode(mode),
+                    query=str(state.get("user_query") or ""),
+                    anchor=anchor,
+                    scope=scope,
+                    session_id=str(state.get("session_id") or ""),
+                    client_context=dict(client_context),
+                    run_id=str(state.get("run_id") or ""),
+                )
+            if "hint_level" in derived:
+                update["hint_level"] = derived["hint_level"]
+            if "socratic_exited" in derived:
+                update["socratic_exited"] = derived["socratic_exited"]
+            if "continuation_requested" in derived:
+                update["continuation_requested"] = derived["continuation_requested"]
+            if "next_passage_available" in derived:
+                update["next_passage_available"] = derived["next_passage_available"]
+                update["next_block_id"] = derived.get("next_block_id")
+            if "requested_authors" in derived:
+                update["requested_authors"] = derived["requested_authors"]
+        return update
 
     async def resolve_context(state: StudyState) -> dict[str, Any]:
         anchor_dict = state.get("anchor")
@@ -416,12 +548,17 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         }
 
     async def ask_user(state: StudyState) -> dict[str, Any]:
+        prompt_text = (
+            "请选择要对比的作者。"
+            if state.get("mode") == StudyMode.COMPARE.value
+            else "请选择要使用的阅读位置。"
+        )
         info = InterruptInfo(
             kind="ask_user",
             proposal_id=None,
             candidates=list(state.get("context_candidates") or []),
             missing=list(state.get("missing") or []),
-            prompt="请选择要使用的阅读位置。",
+            prompt=prompt_text,
         ).model_dump(mode="json")
         runtime.emitter.emit(
             "run.awaiting_confirmation",
@@ -435,6 +572,21 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         )
         choice = interrupt(info)
         selected = str(choice or "")
+        if (
+            selected
+            and selected in set(state.get("missing") or [])
+            and state.get("mode") == StudyMode.COMPARE.value
+        ):
+            scope = BookScope.model_validate(state.get("scope") or {})
+            if selected not in scope.author_keys:
+                scope.author_keys = [*scope.author_keys, selected]
+            return {
+                "context_failed": False,
+                "missing": [],
+                "scope": scope.model_dump(mode="json"),
+                "requested_authors": list(scope.author_keys),
+                "resumed_choice": selected,
+            }
         candidate = next(
             (
                 item
@@ -444,6 +596,26 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             None,
         )
         if candidate is None:
+            author_candidate = next(
+                (
+                    item
+                    for item in info["candidates"]
+                    if selected and item.get("author_key") == selected
+                ),
+                None,
+            )
+            if author_candidate is not None:
+                scope = BookScope.model_validate(state.get("scope") or {})
+                key = str(author_candidate["author_key"])
+                if key not in scope.author_keys:
+                    scope.author_keys = [*scope.author_keys, key]
+                return {
+                    "context_failed": False,
+                    "missing": [],
+                    "scope": scope.model_dump(mode="json"),
+                    "requested_authors": list(scope.author_keys),
+                    "resumed_choice": selected,
+                }
             return {"context_failed": True, "missing": ["anchor"], "anchor": None}
         with _session() as session:
             if candidate.get("block_id"):
@@ -486,10 +658,40 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             return {"learner_context": {}}
 
     async def resolve_scope(state: StudyState) -> dict[str, Any]:
+        mode = str(state.get("mode") or StudyMode.LOCATE.value)
         scope = BookScope.model_validate(state.get("scope") or {})
         requested = list(scope.author_keys or [])
+        if mode == StudyMode.COMPARE.value and not requested:
+            # 14.5：compare 未点名作者不得猜测，返回 CONTEXT_REQUIRED 及可选作者列表。
+            with _session() as session:
+                authors = teaching_service.available_authors(session)
+            candidates = [
+                {
+                    "work_id": None,
+                    "work_title": None,
+                    "document_id": None,
+                    "section_id": None,
+                    "block_id": None,
+                    "section_path": [],
+                    "author_key": item["author_key"],
+                    "author_name": item["author_name"],
+                }
+                for item in authors
+            ]
+            return {
+                "context_failed": True,
+                "context_candidates": candidates,
+                "missing": ["author_keys"],
+                "requested_authors": [],
+                "missing_authors": [],
+            }
         if not requested:
-            return {"requested_authors": [], "missing_authors": []}
+            return {
+                "requested_authors": [],
+                "missing_authors": [],
+                "context_failed": False,
+                "missing": [],
+            }
         with _session() as session:
             packet = evidence_service.build_evidence_packet(
                 session,
@@ -498,7 +700,12 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                 missing_author_keys=requested,
             )
             missing = list(packet.missing_authors)
-        return {"requested_authors": requested, "missing_authors": missing}
+        return {
+            "requested_authors": requested,
+            "missing_authors": missing,
+            "context_failed": False,
+            "missing": [],
+        }
 
     async def run_agent_loop(state: StudyState) -> dict[str, Any]:
         if runtime.gateway is None:
@@ -517,6 +724,24 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             ReadingAnchor.model_validate(state["anchor"]) if state.get("anchor") else None
         )
         scope = BookScope.model_validate(state.get("scope") or {})
+        if (
+            state.get("mode") == StudyMode.CLOSE_READ.value
+            and state.get("continuation_requested")
+            and not state.get("next_passage_available", True)
+            and not state.get("discussion_requested")
+            and not state.get("discussion_mode")
+        ):
+            return {
+                "loop_outcome": {
+                    "status": "needs_user_input",
+                    "error_code": "NO_EVIDENCE",
+                    "error_details": {"reason": "continuation_not_available"},
+                    "evidence_span_ids": list(state.get("evidence") or []),
+                    "steps": 0,
+                    "usage": {},
+                    "exhausted_strategies": list(state.get("exhausted_strategies") or []),
+                }
+            }
         history = list(state.get("history") or [])
         if state.get("refine_count"):
             history.append(
@@ -535,6 +760,15 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             exhausted_strategies=list(state.get("exhausted_strategies") or []),
             discussion_mode=bool(state.get("discussion_requested") or state.get("discussion_mode")),
             expand_retrieval=bool(state.get("expand_retrieval")),
+            hint_level=(
+                int(state.get("hint_level") or 0)
+                if state.get("mode") == StudyMode.SOCRATIC.value
+                else None
+            ),
+            socratic_exited=bool(state.get("socratic_exited")),
+            continuation_requested=bool(state.get("continuation_requested")),
+            next_passage_available=bool(state.get("next_passage_available", True)),
+            requested_authors=list(state.get("requested_authors") or []),
         )
         runtime_obj = ToolRuntime(settings=settings, event_sink=runtime.emitter.emit)
         loop = AgentLoop(
@@ -680,6 +914,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                 span_integrity=inspection.integrity,
                 known_span_ids=inspection.known_span_ids,
                 discussion_requested=bool(state.get("discussion_requested")),
+                teaching_context=teaching_service.validation_context_from(
+                    _teaching_context(state, StudyMode(str(state.get("mode") or StudyMode.LOCATE.value)))
+                ),
             )
             details = [error.model_dump(mode="json") for error in validation.errors]
             errors = [error.code for error in validation.errors]
@@ -744,13 +981,27 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                     ).groups
                     for item in group.items
                 ]
+        mode = StudyMode(str(state.get("mode") or StudyMode.LOCATE.value))
+        teaching = None
+        if not answer.discussion_mode and answer.general_discussion is None:
+            teaching = teaching_service.build_teaching(
+                mode,
+                hint_level=int(state.get("hint_level") or 0),
+                socratic_exited=bool(state.get("socratic_exited")),
+                close_read_next_available=bool(state.get("next_passage_available", True)),
+                requested_authors=list(state.get("requested_authors") or []),
+                missing_authors=teaching_service.missing_authors_from_packets(packets),
+            )
         final_payload = output_service.build_final_payload(
             run_id=runtime.run_id,
             answer=answer,
             evidence_packets=packets,
-            mode=StudyMode(str(state.get("mode") or StudyMode.LOCATE.value)),
+            mode=mode,
             citations=citations_json,
+            teaching=teaching,
         )
+        if not answer.discussion_mode and answer.general_discussion is None:
+            final_payload = _ensure_missing_authors_declared(final_payload, packets, answer, mode)
         if final_payload.get("discussion_mode"):
             citations_json = []
             citations_evidence = []
@@ -772,6 +1023,7 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "validated_answer": True,
             "citations_evidence": citations_evidence,
             "answer": answer.model_dump(mode="json"),
+            "teaching": final_payload.get("teaching"),
         }
 
     async def maybe_propose_memory(state: StudyState) -> dict[str, Any]:
@@ -885,14 +1137,17 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         packets = _packets(state)
         mode = StudyMode(str(state.get("mode") or StudyMode.LOCATE.value))
         answer = StudyAnswer(status=AnswerStatus.INSUFFICIENT_EVIDENCE)
+        warnings = ["NO_EVIDENCE"]
         final_payload = output_service.build_final_payload(
             run_id=runtime.run_id,
             answer=answer,
             evidence_packets=packets,
             mode=mode,
             citations=[],
-            warnings=["NO_EVIDENCE"],
+            warnings=warnings,
+            teaching=_teaching_for_abstain(state, mode, packets),
         )
+        final_payload = _ensure_missing_authors_declared(final_payload, packets, answer, mode)
         runtime.emitter.emit(
             "answer.ready",
             {
@@ -934,7 +1189,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             mode=mode,
             citations=[],
             warnings=list(codes) or ["answer_validation_failed"],
+            teaching=_teaching_for_abstain(state, mode, packets),
         )
+        final_payload = _ensure_missing_authors_declared(final_payload, packets, answer, mode)
         runtime.emitter.emit(
             "answer.ready",
             {
@@ -1041,7 +1298,11 @@ def build_study_graph(runtime: GraphRuntime) -> StateGraph:
         {"load_learner_context": "load_learner_context"},
     )
     graph.add_edge("load_learner_context", "resolve_scope")
-    graph.add_edge("resolve_scope", "run_agent_loop")
+    graph.add_conditional_edges(
+        "resolve_scope",
+        after_resolve_scope,
+        {"ask_user": "ask_user", "run_agent_loop": "run_agent_loop"},
+    )
     graph.add_conditional_edges(
         "run_agent_loop",
         after_agent_loop,
@@ -1126,6 +1387,11 @@ def initial_state(
         memory_proposal_ids=[],
         final_payload=None,
         hint_level=int(client_context.get("hint_level") or 0),
+        socratic_exited=bool(client_context.get("socratic_exited")),
+        continuation_requested=False,
+        next_passage_available=True,
+        next_block_id=None,
+        teaching=None,
         intent=mode,
         context_candidates=[],
         missing=[],
@@ -1216,6 +1482,7 @@ __all__ = [
     "after_evidence_gate",
     "after_maybe_propose_memory",
     "after_resolve_context",
+    "after_resolve_scope",
     "after_validate",
     "build_runtime",
     "build_study_graph",

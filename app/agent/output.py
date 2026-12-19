@@ -25,6 +25,13 @@ from app.domain.models import (
     StudyAnswer,
 )
 from app.services.claim_support import claim_support_level
+from app.services.teaching import (
+    SOCRATIC_HINT_MAX,
+    TeachingValidationContext,
+)
+
+# Socratic 泄露的确定性阈值（spec 11.4 / 12.3）：hint_level<=2 时不得给出完整解释。
+_SOCRATIC_LEAK_CLAIM_CHARS = 120
 
 # 12.2：`textual_fact` 必须由原文（primary_text）Span 支撑。
 _PRIMARY_ROLES = frozenset({SourceRole.PRIMARY_TEXT.value})
@@ -251,6 +258,108 @@ def _validate_claim(
                     span_ids=list(claim.evidence_span_ids),
                 )
             )
+        if claim.claim_type == "textual_fact":
+            errors.append(
+                ValidationError(
+                    code="synthesis_type_mismatch",
+                    message="综合／比较 Claim 是 AI 解释，不得标为 textual_fact；请使用 ai_interpretation。",
+                    fixable=True,
+                    claim_index=index,
+                )
+            )
+        if len(set(referenced_authors)) > 1 and claim.claim_type == "textual_fact":
+            errors.append(
+                ValidationError(
+                    code="synthesis_type_mismatch",
+                    message="不同作者的原文不能拼接为一条 textual_fact。",
+                    fixable=True,
+                    claim_index=index,
+                    span_ids=list(claim.evidence_span_ids),
+                )
+            )
+    return errors
+
+
+def _validate_teaching_mode(
+    answer: StudyAnswer,
+    *,
+    mode: StudyMode,
+    whitelist: dict[str, EvidenceItem],
+    teaching_context: TeachingValidationContext | None,
+    discussion_mode: bool,
+) -> list[ValidationError]:
+    """教学模式专属确定性校验（M14/v1.13）：Socratic 泄露、Close Read 不续编、Compare 边界。"""
+    context = teaching_context or TeachingValidationContext()
+    errors: list[ValidationError] = []
+    if mode == StudyMode.SOCRATIC and not discussion_mode and not context.socratic_exited:
+        level = (
+            SOCRATIC_HINT_MAX
+            if context.hint_level is None
+            else max(0, min(SOCRATIC_HINT_MAX, context.hint_level))
+        )
+        for index, claim in enumerate(answer.claims):
+            if level == 0 and claim.claim_type != "open_question":
+                errors.append(
+                    ValidationError(
+                        code="socratic_leak",
+                        message="hint_level=0 只允许提出一个诊断问题（open_question），不得给出解释。",
+                        fixable=True,
+                        claim_index=index,
+                    )
+                )
+                continue
+            if (
+                level <= 2
+                and claim.claim_type in {"ai_interpretation", "commentator_view"}
+                and len(claim.text.strip()) > _SOCRATIC_LEAK_CLAIM_CHARS
+            ):
+                errors.append(
+                    ValidationError(
+                        code="socratic_leak",
+                        message="当前 hint_level 下给出了完整解释，泄露了后续提示级别才应出现的内容。",
+                        fixable=True,
+                        claim_index=index,
+                    )
+                )
+    if (
+        mode == StudyMode.CLOSE_READ
+        and context.continuation_requested
+        and not context.next_passage_available
+        and answer.status == AnswerStatus.ANSWERED
+        and any(claim.text.strip() for claim in answer.claims)
+    ):
+        errors.append(
+            ValidationError(
+                code="continuation_not_available",
+                message="当前段落之后没有后续原文，不得续编；请明确说明并拒答。",
+                fixable=True,
+            )
+        )
+    if mode == StudyMode.COMPARE:
+        requested = set(context.requested_authors or ())
+        if requested:
+            for index, claim in enumerate(answer.claims):
+                out_of_declared = sorted(
+                    {
+                        author
+                        for author in (
+                            whitelist[span_id].author_key
+                            for span_id in claim.evidence_span_ids
+                            if span_id in whitelist
+                        )
+                        if author not in requested
+                    }
+                )
+                if out_of_declared:
+                    errors.append(
+                        ValidationError(
+                            code="synthesis_out_of_scope",
+                            message="Claim 引用了未点名作者（requested_authors 之外）的证据。",
+                            fixable=True,
+                            claim_index=index,
+                            span_ids=list(claim.evidence_span_ids),
+                        )
+                    )
     return errors
 
 
@@ -262,6 +371,7 @@ def validate_answer(
     span_integrity: dict[str, bool] | None = None,
     known_span_ids: set[str] | None = None,
     discussion_requested: bool = False,
+    teaching_context: TeachingValidationContext | None = None,
 ) -> ValidationResult:
     """确定性校验（spec 11.4、11.10）；纯函数，不调用模型、不写库。"""
     whitelist = _whitelist(evidence_packets)
@@ -321,8 +431,25 @@ def validate_answer(
             )
         )
 
-    if answer.status == AnswerStatus.ANSWERED and not any(
-        claim.evidence_span_ids for claim in answer.claims
+    errors.extend(
+        _validate_teaching_mode(
+            answer,
+            mode=mode,
+            whitelist=whitelist,
+            teaching_context=teaching_context,
+            discussion_mode=discussion_mode,
+        )
+    )
+
+    # 只有 open_question（例如 Socratic hint_level=0 的诊断问题）不要求引用证据；
+    # 其余 answered 回答必须至少有一条 Claim 引用证据。
+    open_questions_only = bool(answer.claims) and all(
+        claim.claim_type == "open_question" for claim in answer.claims
+    )
+    if (
+        answer.status == AnswerStatus.ANSWERED
+        and not any(claim.evidence_span_ids for claim in answer.claims)
+        and not open_questions_only
     ):
         errors.append(
             ValidationError(
@@ -381,6 +508,7 @@ def build_final_payload(
     citations: list[dict[str, Any]],
     warnings: list[str] | None = None,
     memory_proposals: list[dict[str, Any]] | None = None,
+    teaching: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """组装 12.1 形状的 `final_payload`（v1.11：answer_blocks 带 claim_id/citation_ids）。"""
     citation_by_span: dict[str, str] = {}
@@ -442,7 +570,7 @@ def build_final_payload(
         "answer_blocks": answer_blocks,
         "evidence_groups": [group.model_dump(mode="json") for group in groups],
         "citations": [] if discussion_mode else list(citations),
-        "teaching": None,
+        "teaching": teaching,
         "discussion_mode": discussion_mode,
         "missing_authors": missing_authors,
         "memory_proposals": list(memory_proposals or []),

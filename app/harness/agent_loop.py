@@ -82,9 +82,9 @@ _MODE_PROMPTS: dict[StudyMode, str] = {
 
 
 def _prompt_for_mode(mode: StudyMode, kind: str) -> str:
-    """模式 → prompt 文件名；M10 只有 locate，其余模式在 M14 提供文件前显式失败。
+    """模式 → prompt 文件名；M14 提供四套 prompt（locate/close_read/socratic/compare）。
 
-    不静默回退到 locate，避免 `close_read` 被悄悄当成 `locate`。
+    不静默回退到 locate，避免某模式 prompt 缺失时被悄悄当成 `locate`。
     """
     stem = _MODE_PROMPTS.get(mode, "locate")
     name = f"{stem}_{kind}"
@@ -119,6 +119,40 @@ def _context_block(request: AgentLoopRequest) -> str:
         base += (
             "\n用户选择扩大检索：请换用更宽泛或不同的检索词/策略（例如尝试尚未试过的 "
             "search_semantic），不要重复同一查询；仍须以工具返回的证据为准。"
+        )
+    # M14（v1.13）：教学模式上下文（由后端确定性派生，不信任模型）。
+    if request.mode == StudyMode.SOCRATIC:
+        if request.socratic_exited:
+            base += (
+                "\n模式要求（苏格拉底）：用户已明确请求直接解释（退出苏格拉底模式），"
+                "可直接给出完整参考解释；仍须以工具返回的证据为准。"
+            )
+        else:
+            level = 0 if request.hint_level is None else request.hint_level
+            base += (
+                f"\n模式要求（苏格拉底）：当前 hint_level={level}，只能按该级别提示，"
+                "不得提前给出更高层级的完整解释。"
+            )
+    if request.mode == StudyMode.CLOSE_READ:
+        if request.next_passage_available:
+            base += (
+                "\n模式要求（逐句精读）：按输出顺序解释当前段；用户确认后再进入后续段落，"
+                "不得自行续编后续原文。"
+            )
+        else:
+            base += (
+                "\n模式要求（逐句精读）：当前段落之后没有后续原文，不得续编或生成“下一段”的"
+                "原文；如用户要求继续，必须明确说明没有后续原文。"
+            )
+    if request.mode == StudyMode.COMPARE:
+        author_keys = "、".join(request.requested_authors) or "（未指定）"
+        base += (
+            f"\n模式要求（跨作者对比）：本次点名作者为 {author_keys}（author_keys）。"
+            "search_exact/search_semantic 的 scope 请使用 "
+            '{"document_ids": [], "author_keys": [点名作者]}；'
+            "按作者分组给出 Claim，per_author 的 author_key 必须属于点名作者；"
+            "综合使用 frame=comparison/synthesis 且 claim_type=ai_interpretation；"
+            "缺失作者必须在 unresolved_issues 中明确声明，不得借用他人证据。"
         )
     return base
 
@@ -291,6 +325,12 @@ class AgentLoop:
             settings=self.settings,
             cancel_token=self.cancel_token,
         )
+        if request.mode == StudyMode.SOCRATIC and request.hint_level is not None:
+            tool_context = replace(tool_context, hint_level=request.hint_level)
+        if request.mode == StudyMode.CLOSE_READ:
+            tool_context = replace(
+                tool_context, next_passage_available=request.next_passage_available
+            )
 
         for step in range(self.settings.agent_max_steps):
             if self.cancel_token.cancelled:

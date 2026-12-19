@@ -132,6 +132,12 @@ class AgentLoopRequest(BaseModel):
     # M13b（v1.12）：用户显式选择的一般性讨论与扩大检索标记；只来自后端 client_context。
     discussion_mode: bool = False
     expand_retrieval: bool = False
+    # M14（v1.13）：教学模式上下文；由后端从会话/Anchor/scope 确定性派生。
+    hint_level: int | None = None
+    socratic_exited: bool = False
+    continuation_requested: bool = False
+    next_passage_available: bool = True
+    requested_authors: list[str] = Field(default_factory=list)
 
 
 class AgentLoopResult(BaseModel):

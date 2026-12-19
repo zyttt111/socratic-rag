@@ -23,10 +23,17 @@ export function StudyInterruptCard({ interrupt, memoryType, busy, error, onSubmi
         ) : (
           <ul className="study-interrupt-candidates">
             {interrupt.candidates.map((candidate) => {
-              const choice = candidate.block_id ?? candidate.document_id ?? "";
+              const choice =
+                candidate.block_id ?? candidate.document_id ?? candidate.author_key ?? "";
               if (!choice) {
                 return null;
               }
+              const label =
+                candidate.work_title ||
+                candidate.document_id ||
+                candidate.author_name ||
+                candidate.author_key ||
+                choice;
               return (
                 <li key={choice}>
                   <button
@@ -35,7 +42,7 @@ export function StudyInterruptCard({ interrupt, memoryType, busy, error, onSubmi
                     disabled={busy}
                     onClick={() => onSubmit({ decision: "select", selected_choice: choice })}
                   >
-                    {candidate.work_title || candidate.document_id || choice}
+                    {label}
                     {candidate.section_path && candidate.section_path.length > 0
                       ? ` · ${candidate.section_path.join(" › ")}`
                       : ""}

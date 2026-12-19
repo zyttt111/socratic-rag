@@ -168,13 +168,14 @@ def test_create_run_validation_errors_do_not_create_rows(api: TestClient):  # no
     assert resp.json()["error"]["code"] == "PROVIDER_UNAVAILABLE"
 
     get_run_manager().set_gateway_factory(lambda: FakeModelGateway(responses=[]))
-    # 非 locate 模式
+    # M14：close_read 已接入（不再返回 mode_not_available）；compare 未点名作者 → CONTEXT_REQUIRED
     resp = api.post(
         "/api/v1/study/runs",
-        json={"session_id": session["id"], "query": "x", "mode": "close_read", "anchor": anchor.model_dump(mode="json")},
+        json={"session_id": session["id"], "query": "x", "mode": "compare"},
     )
     assert resp.status_code == 422
-    assert resp.json()["error"]["details"]["reason"] == "mode_not_available"
+    assert resp.json()["error"]["code"] == "CONTEXT_REQUIRED"
+    assert resp.json()["error"]["details"]["missing"] == ["author_keys"]
 
     # 缺少 anchor（会话本身也没有锚点时）
     no_anchor = api.post(

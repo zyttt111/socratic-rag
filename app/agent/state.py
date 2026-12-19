@@ -42,6 +42,12 @@ class StudyState(TypedDict, total=False):
     memory_proposal_ids: list[str]
     final_payload: dict[str, Any] | None
     hint_level: int
+    # M14（v1.13）：教学模式上下文（服务端派生）
+    socratic_exited: bool
+    continuation_requested: bool
+    next_passage_available: bool
+    next_block_id: str | None
+    teaching: dict[str, Any] | None
     # 11.5 新增
     intent: str
     context_candidates: list[dict[str, Any]]

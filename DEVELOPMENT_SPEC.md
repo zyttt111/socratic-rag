@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.11（2026-12-18）  
+> 文档状态：开发基线 v1.13（2026-12-19）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -29,6 +29,7 @@
 
 **v1.11 变更（2026-12-18，M13a 确定性回答校验）**：落定 `StudyAnswer` 校验规则、`answer_blocks` 与 `final_payload.citations` 形状、直接 Loop 路径的校验接入与失败语义——`validate_answer` 返回结构化 `ValidationError`（`fixable` 区分可修复/不可修复，对应 11.4）；未知 Span（库中不存在）与哈希错误不可修复，库内存在但不在本 Run 白名单的 Span 可修复；`final_payload.citations` 由 CitationRenderer 输出 12.2 形状 `Citation`（`study_messages.citations_json` 仍为 `EvidenceItem`）；`answer_blocks` 为带 `claim_id`/`citation_ids` 的 Claim 列表；直接 Loop 路径在 `draft` 终态尝试解析并校验最终消息，通过则写 `final_payload`、写 `validated:true` 消息并发 `answer.ready`，失败则保留未校验 draft 并发 `answer.validation_failed`；`locate` system prompt 要求最终消息为 StudyAnswer JSON。详见 11.10、12.1、8.7 与附录 A.14（D74–D79）。
 **v1.12 变更（2026-12-19，M13b 引文支持度与拒答闭环）**：落定 Claim→Span 支持度徽章、拒答卡与一般性讨论入口——`answer_blocks[].support` 由确定性规则计算（`direct_text`／`commentary`／`anchored_interpretation`／`interpretation`／`synthesis`／`open_question`／`no_text_basis`），judge 抽样为可选审计（`SUPPORT_JUDGE_ENABLED`，默认 `false`）；`POST /study/runs/{id}/general-discussion` 对 `insufficient_evidence`／`needs_user_input` 的已完成 Run 在同一会话创建新 Run（`client_context.discussion_mode=true`），`discussion_mode=true` 时 `citations=[]` 且消息保留免责声明；拒答卡提供「扩大检索」（新 Run 带 `client_context.expand_retrieval=true`）、「更换书籍」（前端跳转书库）、「转为一般性讨论」三个显式动作；校验通过的回答消息 `content_json` 增加 `answer_blocks`（含 `support`／`evidence_span_ids`）与一般性讨论字段；两条执行路径都支持显式讨论请求。详见 8.6、8.7、12.1、14.5、15.7 与附录 A.15（D80–D85）。
+**v1.13 变更（2026-12-19，M14 教学模式与 compare 完整形态）**：放开 `close_read`／`socratic`／`compare` 三个模式（`POST /study/runs` 四模式全部可用）；新增四套 prompt（`locate`／`close_read`／`socratic`／`compare`）；新增 `app/services/teaching.py` 确定性规则与 `final_payload.teaching`（`socratic` 为 `hint_level`／`next_hint_level`／`socratic_exited`，`close_read` 为 `next_passage_available`，`compare` 为 `requested_authors`／`missing_authors`，`locate` 仍为 `null`）；Socratic `hint_level` 由服务端按会话历史 Run 推导（首次 0、每轮只升一级、显式说“直接解释”退出，不信任客户端字段）；新增校验码 `socratic_leak`、`continuation_not_available`、`synthesis_type_mismatch`；`answered_without_evidence` 对仅含 `open_question` 的回答（Socratic hint 0 诊断问题）豁免；Close Read 当前段之后没有后续原文时要求续编直接 `needs_user_input(NO_EVIDENCE)` 且不调用模型；`compare` 未点名作者返回 `CONTEXT_REQUIRED`（`details.available_authors`），缺失作者写入 `missing_authors`／`warnings`（`missing_author:<key>`）；图路径 `resolve_scope` 后可路由到 `ask_user` 选择作者（候选项新增 `author_key`／`author_name`），`apply_teaching_policy` 填充 `teaching`；前端会话面板新增模式切换与 Socratic 退出按钮，新增 `/study` 跨作者对比页。详见 11.5、11.10、12.1、12.3、14.5、15.3.1 与附录 A.16（D86–D92）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -1998,7 +1999,7 @@ START
 | `classify_intent` | `user_query`、`mode`、`client_context` | `intent`（`locate`／`close_read`／`socratic`／`compare`／`general_discussion_request`） | 无；规则优先，规则无法判断时调用 `fast` 模型（`model_role="fast"`） | 模型失败 → 回退 `mode`，不阻断 |
 | `resolve_context` | `anchor`、`scope`、`session_id` | `anchor`、`scope`、`context_candidates` | 无；调用 `resolve_reading_context` | 无法确定 → `ask_user` 中断（`context` 类） |
 | `load_learner_context` | `scope`、`session_id` | `learner_context` | 无；M12 只读取已确认记忆的占位（M15 前返回空 dict，不报错） | 读取失败 → 空 dict，写 trace |
-| `resolve_scope` | `scope`、`requested_authors` | `scope`、`requested_authors`、`missing_authors` | 无；不猜测作者 | 点名作者全缺失 → `missing_authors` 非空，不阻断其他作者 |
+| `resolve_scope` | `scope`、`requested_authors` | `scope`、`requested_authors`、`missing_authors` | 无；不猜测作者；`compare` 未点名作者 → 候选项为 `available_authors` 并进入 `ask_user`（恢复选择后写回 `scope.author_keys`） | 点名作者全缺失 → `missing_authors` 非空，不阻断其他作者 |
 | `run_agent_loop` | `anchor`、`scope`、`user_query`、`history` | `agent_draft`、`evidence`、`loop_usage`、`loop_steps` | 经 `AgentLoop` 发 `model.*`／`tool.*` 事件 | 沿用 9.6 停止表；`cancelled`／`failed`／`needs_user_input` 原样作为图结果 |
 | `collect_evidence` | `evidence`（`span_id` 列表） | `evidence_packets`（`EvidencePacket` 列表） | 无；调用 `build_evidence_packet`，**只接受既有 Span** | 未知 Span → `SPAN_INTEGRITY_ERROR` 立即终止，不重试 |
 | `evidence_gate` | `evidence_packets`、`scope` | `gate_result`（`has_evidence`／`retryable`／`missing_authors`） | 无；确定性代码，不由模型宣布“足够” | 见 11.6 |
@@ -2006,7 +2007,7 @@ START
 | `draft_structured_answer` | `evidence_packets`、`user_query`、`mode` | `answer`（`StudyAnswer` 草稿） | 调用模型（`response_schema` 由 M13a 提供） | 结构非法 → 记 `validation_errors`，进入 `repair_answer` |
 | `validate_answer` | `answer`、`evidence_packets`、`mode` | `validation_errors` | 无；调用 M13a `validate_answer` | 见 11.4 |
 | `repair_answer` | `answer`、`validation_errors` | `answer`（修订后）、`retry_count+1` | 调用模型修复；不绕过不可修复项 | `retry_count ≥ AGENT_MAX_REPAIR_ATTEMPTS` → `failed_or_abstain` |
-| `apply_teaching_policy` | `answer`、`mode`、`hint_level`、`discussion_mode` | `teaching`、`hint_level`、`final_payload` | 无；M12 只落 `locate` 策略；其他模式属 M14 | 模式未接入 → `INVALID_ARGUMENTS`（`mode_not_available`） |
+| `apply_teaching_policy` | `answer`、`mode`、`hint_level`、`discussion_mode` | `teaching`、`hint_level`、`final_payload` | 无；四模式策略（M14） | 模式未接入 → `INVALID_ARGUMENTS`（`mode_not_available`） |
 | `maybe_propose_memory` | `user_query`、`answer`、`learner_context` | `memory_proposal_ids` | 写 `memory_proposals`（确定性 ID `proposal_{run_id}_{n}`）；见 11.7 | 已存在同 ID → 返回同一行，不新建 |
 | `checkpoint` | 全状态 | 无 | LangGraph checkpointer 写 `CHECKPOINT_PATH` | 写失败 → 记 `graph.node.error` trace；不阻断终态 |
 | `ask_user` | `context_candidates`／`missing` | `interrupt`（`kind="ask_user"`） | 图中断；`run.awaiting_confirmation` 事件 | 恢复走 `resume` + `decision=select` |
@@ -2206,12 +2207,15 @@ def build_final_payload(
 | `answer_not_json` / `schema_error` | 最终消息不是合法 `StudyAnswer` JSON 或字段类型不符 | true |
 | `unknown_span` | Claim 引用的 `span_id` 不在本 Run 的 EvidencePacket 白名单 | true（白名单外但库中存在）／false（库中不存在或 `span_integrity=false`） |
 | `span_integrity_error` | 被引用 Span 的哈希/坐标校验失败 | false（不可通过修复绕过） |
-| `answered_without_evidence` | `status=answered` 但全部 Claim 的 `evidence_span_ids` 为空 | true |
+| `answered_without_evidence` | `status=answered` 但全部 Claim 的 `evidence_span_ids` 为空（仅含 `open_question` 的 Socratic 诊断问题豁免，M14） | true |
 | `claim_type_mismatch` | `textual_fact` 未引用 `primary_text` Span，或 `commentator_view` 未引用 `secondary_interpretation`／`translator_note` Span，或 `ai_interpretation` 被标为 `textual_fact` 且无原文 Span 支撑 | true |
 | `claim_author_missing` | `frame=per_author` 的 Claim 缺 `author_key` 或引用其他作者 Span | true |
-| `synthesis_out_of_scope` | `frame=comparison/synthesis` 引用未检索作者或非 `found` 组 Span | true |
+| `synthesis_out_of_scope` | `frame=comparison/synthesis` 引用未检索作者或非 `found` 组 Span；`compare` 中任何 Claim 引用 `requested_authors` 之外的作者 Span（M14） | true |
 | `general_discussion_invalid` | 非显式请求时出现 `general_discussion`；或 `general_discussion` 同时带 Citation/Claim 证据；或 `discussion_mode` 下出现 `textual_fact` | false（升级为 `textual_fact`）／true（其余） |
 | `missing_author_unaccounted` | 点名作者 `coverage=not_in_library` 但回答未在 `unresolved_issues` 中声明缺失 | true |
+| `socratic_leak` | `socratic` 且未退出：`hint_level=0` 出现非 `open_question` Claim；或 `hint_level<=2` 出现超过 120 字的 `ai_interpretation`／`commentator_view` 完整解释 | true |
+| `continuation_not_available` | `close_read` 用户要求续编但当前段之后没有后续原文，却仍 `answered` 且有 Claim | true |
+| `synthesis_type_mismatch` | `frame=comparison`／`synthesis` 的 Claim 标为 `textual_fact`（综合只能 `ai_interpretation`） | true |
 | `no_evidence_for_author` | `compare` 下某 `found` 作者无证据却生成 `per_author` Claim | true |
 
 - 白名单是**本 Run** `EvidencePacket` 中的 `span_id` 集合（来自 `read_span` 实际返回，9.8）；
@@ -2290,8 +2294,7 @@ M12 图路径在 `validate_answer` 失败且全部 `fixable=true` 且 `retry_cou
 - `final_payload.support_audit`：可选字段，仅当 `SUPPORT_JUDGE_ENABLED=true` 时写入
   judge 抽样结果 `[{"claim_id": "...", "verdict": "supported|partial|unsupported", "reason": "..."}]`；
   默认关闭，离线用 `FakeModelGateway` 测试；judge 结果只作审计，不改写 `support` 或 `citations`。
-- `teaching`：`locate` 下为 `null`（M14 填充）；`warnings` 为字符串列表（含缺失作者声明、
-  一般性讨论免责声明等）；`memory_proposals` 为提案摘要列表（M12/M15 写入；M13a 恒为 `[]`）。
+- `teaching`（v1.13，M14 填充）：`locate` 为 `null`；`close_read` 为 `{"mode":"close_read","next_passage_available": bool}`；`socratic` 为 `{"mode":"socratic","hint_level": 0-4, "next_hint_level": 0-4, "socratic_exited": bool}`；`compare` 为 `{"mode":"compare","requested_authors": [...], "missing_authors": [...]}`；一般性讨论时 `teaching=null`。`warnings` 为字符串列表（含缺失作者声明 `missing_author:<key>`、`continuation_not_available`、一般性讨论免责声明等）；`memory_proposals` 为提案摘要列表（M12/M15 写入；M13a 恒为 `[]`）。
 - `status` 取 `answered`／`insufficient_evidence`；`needs_user_input` 由 M11 的
   `needs_user_input` 终态写入，不经过 M13a。
 
@@ -2352,6 +2355,8 @@ M12 图路径在 `validate_answer` 失败且全部 `fixable=true` 且 `retry_cou
 5. 未决问题；
 6. 用户确认后再进入后续段落。
 
+**不续编规则（v1.13，M14）**：服务端用 ``close_read_next_block_id`` 确定性判断当前 Anchor 之后是否还有同文档、同 `source_role` 的正文 Block；没有后续原文且用户问题要求续编（`is_continuation_request`）时，两条执行路径都直接返回 `needs_user_input(NO_EVIDENCE)`（`final_payload.warnings` 含 `continuation_not_available`，不调用模型）；`teaching.next_passage_available=false`；`read_neighbors` 对这种情况在 `messages` 中追加明确提示；模型仍硬编“下一段”时由 `continuation_not_available` 校验拒绝。
+
 #### `socratic`
 
 维护 `hint_level`：
@@ -2365,6 +2370,14 @@ M12 图路径在 `validate_answer` 失败且全部 `fixable=true` 且 `retry_cou
 ```
 
 每次只提升一级。用户明确说“直接解释”时可退出苏格拉底模式。
+
+**实现规则（v1.13，M14）**：
+
+- `hint_level` 由后端按同一会话历史 Socratic Run 的 `teaching.hint_level` 推导：首次为 0，此后每轮 +1（上限 4）；
+  客户端 `client_context.hint_level` 不能跳过或重置级别（跨轮次持久，刷新不重置）；
+- 用户问题含“直接解释／直接讲解／直接告诉我／直接给答案／不要提示”等（`is_socratic_exit_request`）或此前已退出 → `hint_level=4` 且 `socratic_exited=true`，之后同会话保持已退出；
+- 确定性泄露检测（`socratic_leak`）：`hint_level=0` 只允许 `open_question`；`hint_level<=2` 不得出现超过 120 字的 `ai_interpretation`／`commentator_view` 完整解释；泄露进入 repair；
+- `final_payload.teaching` 返回 `mode`／`hint_level`／`next_hint_level`／`socratic_exited`，并写入回答消息 `content_json.teaching`。
 
 #### `compare`（v1.1）
 
@@ -2385,6 +2398,13 @@ M12 图路径在 `validate_answer` 失败且全部 `fixable=true` 且 `retry_cou
 - 一个作者有多个作品时，先分别标注作品，再做作者内综合。
 - 若用户点名作者但书库缺失，不阻断其他作者；缺失维度必须显式列出。
 - 用户可显式将某个维度切换为一般性讨论，该段落标注无原文依据。
+
+**实现规则（v1.13，M14）**：
+
+- `POST /study/runs`（`mode=compare`）不要求 Anchor，但 `scope.author_keys` 必须非空；未点名作者返回 422 `CONTEXT_REQUIRED`（`details.missing=["author_keys"]`、`details.available_authors=[{"author_key","author_name"}]`），不建 Run；图路径由 `resolve_scope` 进入 `ask_user`（候选项含 `author_key`／`author_name`，`decision=select` 写回 `scope.author_keys`）；
+- 校验：`per_author` Claim 只能引用该作者 Span 且该作者须为 `found`；`comparison`／`synthesis` Claim 必须 `ai_interpretation`（`synthesis_type_mismatch`），其引用作者必须是 `found` 作者子集且位于 `requested_authors` 内；
+- 缺失作者（`not_in_library`／`no_relevant_passage`，无证据的空组）写入 `final_payload.missing_authors` 与 `warnings`（`missing_author:<key>`），并在 `teaching.missing_authors` 中列出；回答须在 `unresolved_issues` 声明缺失；
+- 前端 `/study` 页面选择作者（来自 `/works` 的 `author_key`）、以作者分组展示 Claim 与证据、显示缺失作者，拒答卡提供更换书籍与一般性讨论。
 
 #### 一般性讨论（跨模式，v1.1）
 
@@ -2741,10 +2761,10 @@ Tool Runtime（M9）包装；它们不调用模型、不产生业务副作用（
 
 创建 Run（M11，v1.8 校验）：
 
-- `POST /study/runs` 在创建前校验：会话存在（否则 `SESSION_NOT_FOUND`）；`mode` 必须与
-  spec 9.5 已有 prompt 的模式一致——M11 只接受 `locate`，其它模式返回 422 `INVALID_ARGUMENTS`
-  （`details.reason="mode_not_available"`）且不建 Run 行；未配置模型时返回 409
-  `PROVIDER_UNAVAILABLE` 且不建 Run；
+- `POST /study/runs` 在创建前校验：会话存在（否则 `SESSION_NOT_FOUND`）；`mode` ∈ `locate`／`close_read`／`socratic`／`compare`
+  （四套 prompt 自 M14/v1.13 全部可用；未接入模式返回 422 `INVALID_ARGUMENTS`，`details.reason="mode_not_available"`）
+  且不建 Run 行；未配置模型时返回 409 `PROVIDER_UNAVAILABLE` 且不建 Run；`compare` 不要求 Anchor，但未点名作者返回 422
+  `CONTEXT_REQUIRED`（`details.missing=["author_keys"]`，`details.available_authors`）且不建 Run；
 - 服务端把本次 `query`／`mode`／`anchor`／`scope`／`client_context` 写入
   `study_runs.request_json`（创建后不可改写）；`model_name`、`prompt_version`（prompt 文件摘要）
   同时写入；创建时追加一条用户消息（`study_messages`）；
@@ -2785,7 +2805,9 @@ Run 不存在返回 404 `RUN_NOT_FOUND`。
 
 单书阅读时 `anchor` 必须给出，`mode` 为 `locate/close_read/socratic`，`scope` 由服务端派生。
 `compare` 不要求 Anchor；若用户未点名作者，服务端不得猜测作者集合，应返回
-`CONTEXT_REQUIRED` 及可选作者列表。
+`CONTEXT_REQUIRED` 及可选作者列表（v1.13 实现：`details.available_authors=[{"author_key","author_name"}]`）。
+`client_context` 可选字段：`hint_level`（Socratic 客户端请求级别，后端按历史推导的级别为权威值）、`discussion_mode`、
+`expand_retrieval`、`save_memory`。
 
 响应：`202 Accepted`，返回 `run_id` 和 SSE 地址。前端先建立事件流或立即轮询 Run，避免只依赖一次性连接。
 
@@ -2948,7 +2970,8 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 
 ### 15.3.1 会话模式与 compare 展示（v1.1）
 
-- `/study` 不要求先选书；用户可用作者选择器限定范围，也可留空表示整个书库。
+- `/study` 不要求先选书；用户可用作者选择器限定范围，也可留空表示整个书库。前端路由 `/study`（`StudyPage.tsx`，M14）
+  选择作者（`author_key` 来自 `/works`）、按作者分组展示 Claim 与证据、显示缺失作者；顶栏提供「书库」「对比」入口。
 - 回答区按 `EvidenceGroup` 分组：每个作者一个区块，包含作品、章节、引文卡片。
 - 缺失作者的区块显示“书库中暂无该作者作品”并给上传入口，不显示模型代答。
 - 综合分析区块必须与“作者原文”区块视觉分开，并标注“AI 综合”。
@@ -3089,6 +3112,9 @@ Run 状态为 `awaiting_confirmation` 时，前端读取 `StudyRunView.interrupt
   「更换书籍」跳转 `/library`；「转为一般性讨论」调用
   `POST /study/runs/{id}/general-discussion` 并订阅新 Run 的事件流。
 - 一般性讨论消息带独立样式与免责声明，不渲染原文引文卡片样式。
+- 教学模式徽章（v1.13，M14）：Socratic 回答显示「提示级别 N」或「已退出苏格拉底 · 完整解释」；Close Read
+  无后续原文时显示「没有后续原文」；Compare 显示缺失作者徽章与作者键标签。阅读页会话面板提供模式切换
+  （定位原文／逐句精读／苏格拉底）与「退出苏格拉底（直接解释）」按钮。
 
 ### 15.8 导入 UI
 
@@ -4301,3 +4327,16 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D83 | 两条执行路径都读取 `client_context.discussion_mode`：直接 Loop 在用户上下文追加讨论指令；图路径 `evidence_gate` 对显式讨论请求直接进入 `draft_structured_answer`，跳过 refine | 一般性讨论不要求先检索到证据；显式请求标记只来自后端 `client_context`，不由模型自行切换 |
 | D84 | 校验通过的回答消息 `content_json` 增加 `answer_blocks`（含 `support`）与 `discussion_mode`／`disclaimer` 字段；`citations_json` 仍是 `EvidenceItem` 列表 | 刷新后前端无需额外请求 Run 即可恢复 Claim→证据关联与一般性讨论标记（15.7） |
 | D85 | 拒答卡三个动作：扩大检索建新 Run（`client_context.expand_retrieval=true`）、更换书籍跳转 `/library`、转为一般性讨论调用专用端点；不在原 Run 上做隐式状态变更 | 所有显式选择都可审计、可重放；不破坏已在进行的 Run |
+
+
+### A.16 v1.13 M14 教学模式与 compare 完整形态决策（2026-12-19）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D86 | `close_read`／`socratic`／`compare` 与 `locate` 一样直接接入 `POST /study/runs`（四套 prompt `{mode}_system.md`／`{mode}_user.md`），不再返回 `mode_not_available`；`prompt_version` 前缀随模式变化 | M14 交付四模式；prompt 文件缺失仍显式失败，不回退 `locate` |
+| D87 | Socratic `hint_level` 由服务端按同会话历史 Socratic Run 推导：首次 0、每轮 +1、上限 4；客户端 `client_context.hint_level` 不能跳过或重置；明确退出语句（“直接解释”等）→ `hint_level=4` 且 `socratic_exited=true`，同会话后续保持已退出 | 12.3「每次只提升一级」「跨轮次持久，刷新不重置」；prompt 不是安全边界 |
+| D88 | `validate_answer` 新增确定性校验码 `socratic_leak`（hint 0 仅允许 `open_question`；hint≤2 禁止 >120 字的 `ai_interpretation`／`commentator_view`），可修复并进入 repair；`answered_without_evidence` 对仅含 `open_question` 的回答豁免 | 泄露检测属 11.4 可修复项；Socratic hint 0 的诊断问题不应被迫引用证据 |
+| D89 | Close Read 不续编：`close_read_next_block_id` 判断当前 Anchor 后是否有同文档、同 `source_role` 的正文 Block；无后续原文且用户要求续编（`is_continuation_request`）时两条路径都直接 `needs_user_input(NO_EVIDENCE)`、不调用模型、`warnings` 含 `continuation_not_available`；`read_neighbors` 在 `messages` 追加无后续原文提示；模型硬编“下一段”由 `continuation_not_available` 校验拒绝 | 8.3／11.4「没有后续原文时不得续编」；确定性门禁不依赖模型 |
+| D90 | `compare`：`POST /study/runs` 要求非空 `scope.author_keys`，否则 422 `CONTEXT_REQUIRED`（`details.missing=["author_keys"]`、`details.available_authors`）；图路径 `resolve_scope` 后新增条件边进入 `ask_user`，候选项含 `author_key`／`author_name`，`decision=select` 写回 `scope.author_keys` | 14.5／11.2「不猜测作者集合」；与 `ask_user` 既有中断/恢复机制一致 |
+| D91 | `compare` 校验新增 `synthesis_type_mismatch`（`comparison`／`synthesis` 不得标 `textual_fact`）；任何 Claim 引用 `requested_authors` 之外作者 Span 记为 `synthesis_out_of_scope`；缺失作者（`not_in_library`／`no_relevant_passage` 空组）写入 `missing_authors`、`warnings`（`missing_author:<key>`）与 `teaching.missing_authors` | 8.5／12.3「综合不是共同原文」「缺作者必须显式列出」；与 11.10 既有规则一致 |
+| D92 | `final_payload.teaching` 形状按模式固定（locate=null；close_read/socratic/compare 各自字段），并写入回答消息 `content_json.teaching`；前端阅读页会话面板增加模式切换与 Socratic 退出按钮，新增 `/study` 跨作者对比页（作者来自 `/works.author_key`） | 12.1 v1.13「`teaching`：M14 填充」；刷新后无需额外请求即可恢复提示级别与缺失作者 |

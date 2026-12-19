@@ -144,12 +144,14 @@ def _request(question: str = "定位洞穴寓言的原文") -> AgentLoopRequest:
 
 
 def test_prompt_files_exist_and_placeholders_are_registered():
-    for name in ("locate_system", "locate_user"):
-        template = load_prompt(name)
-        validate_placeholders(template, name)
-    assert placeholders(load_prompt("locate_user")) == {"question", "context"}
-    assert placeholders(load_prompt("locate_system")) == frozenset()
-    assert prompt_path("locate_system").is_file()
+    for mode in ("locate", "close_read", "socratic", "compare"):
+        for kind in ("system", "user"):
+            name = f"{mode}_{kind}"
+            template = load_prompt(name)
+            validate_placeholders(template, name)
+            assert prompt_path(name).is_file()
+        assert placeholders(load_prompt(f"{mode}_user")) == {"question", "context"}
+        assert placeholders(load_prompt(f"{mode}_system")) == frozenset()
 
 
 def test_prompt_missing_placeholder_fails_explicitly(tmp_path, monkeypatch):  # noqa: ANN001, ARG001
