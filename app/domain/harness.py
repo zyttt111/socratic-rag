@@ -129,6 +129,9 @@ class AgentLoopRequest(BaseModel):
     session_id: str | None = None
     # M12：图路径 refine 时传入的已试尽检索策略（9.6 门禁不得绕过）。
     exhausted_strategies: list[str] = Field(default_factory=list)
+    # M13b（v1.12）：用户显式选择的一般性讨论与扩大检索标记；只来自后端 client_context。
+    discussion_mode: bool = False
+    expand_retrieval: bool = False
 
 
 class AgentLoopResult(BaseModel):

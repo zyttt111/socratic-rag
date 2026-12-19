@@ -154,7 +154,11 @@ def evidence_gate(state: StudyState) -> dict[str, Any]:
     refine_count = int(state.get("refine_count") or 0)
     exhausted = set(state.get("exhausted_strategies") or [])
     has_unexhausted = bool({"exact", "semantic"} - exhausted)
-    retryable = (not has_evidence) and refine_count < 1 and has_unexhausted
+    # v1.12（M13b）：用户显式选择一般性讨论时不要求先检索到证据。
+    discussion_requested = bool(state.get("discussion_requested") or state.get("discussion_mode"))
+    retryable = (
+        (not has_evidence) and (not discussion_requested) and refine_count < 1 and has_unexhausted
+    )
     missing: list[str] = []
     for packet in packets:
         for key in packet.get("missing_authors") or []:
@@ -170,6 +174,8 @@ def evidence_gate(state: StudyState) -> dict[str, Any]:
 
 
 def after_evidence_gate(state: StudyState) -> str:
+    if state.get("discussion_requested") or state.get("discussion_mode"):
+        return "draft_structured_answer"
     gate = state.get("gate_result") or {}
     if gate.get("has_evidence"):
         return "draft_structured_answer"
@@ -294,6 +300,19 @@ def _structured_messages(state: StudyState, *, repair: bool = False) -> list[dic
     system = load_prompt("locate_system")
     question = str(state.get("user_query") or "")
     context = _evidence_for_prompt(state)
+    if state.get("discussion_requested") or state.get("discussion_mode"):
+        context = (
+            context
+            + "\n\n模式要求：用户显式选择了一般性讨论。最终 StudyAnswer 必须设置 "
+            "discussion_mode=true，并在 general_discussion 中提供 text 与 disclaimer；"
+            "claims 必须为空，不得引用任何 span，不得包含 textual_fact。"
+        )
+    if state.get("expand_retrieval"):
+        question = (
+            question
+            + "\n（用户选择扩大检索：请换用更宽泛或不同的检索词/策略，不要重复同一查询；"
+            "仍须以工具返回的证据为准。）"
+        )
     if repair:
         errors = state.get("validation_details") or state.get("validation_errors") or []
         context = (
@@ -364,7 +383,12 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         intent = mode
         if client_context.get("discussion_mode"):
             intent = "general_discussion_request"
-        return {"intent": intent, "discussion_mode": bool(client_context.get("discussion_mode"))}
+        return {
+            "intent": intent,
+            "discussion_mode": bool(client_context.get("discussion_mode")),
+            "discussion_requested": bool(client_context.get("discussion_mode")),
+            "expand_retrieval": bool(client_context.get("expand_retrieval")),
+        }
 
     async def resolve_context(state: StudyState) -> dict[str, Any]:
         anchor_dict = state.get("anchor")
@@ -509,6 +533,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             history=history,
             session_id=runtime.session_id,
             exhausted_strategies=list(state.get("exhausted_strategies") or []),
+            discussion_mode=bool(state.get("discussion_requested") or state.get("discussion_mode")),
+            expand_retrieval=bool(state.get("expand_retrieval")),
         )
         runtime_obj = ToolRuntime(settings=settings, event_sink=runtime.emitter.emit)
         loop = AgentLoop(
@@ -725,6 +751,10 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             mode=StudyMode(str(state.get("mode") or StudyMode.LOCATE.value)),
             citations=citations_json,
         )
+        if final_payload.get("discussion_mode"):
+            citations_json = []
+            citations_evidence = []
+            final_payload["citations"] = []
         attempt = int(state.get("retry_count") or 0)
         runtime.emitter.emit(
             "answer.ready",
@@ -1088,6 +1118,7 @@ def initial_state(
         answer=None,
         discussion_mode=bool(client_context.get("discussion_mode")),
         discussion_requested=bool(client_context.get("discussion_mode")),
+        expand_retrieval=bool(client_context.get("expand_retrieval")),
         validation_errors=[],
         validation_details=[],
         unfixable=False,

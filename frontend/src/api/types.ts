@@ -438,6 +438,27 @@ export interface StudyMessage {
   created_at: string | null;
 }
 
+export type SupportLevel =
+  | "direct_text"
+  | "commentary"
+  | "anchored_interpretation"
+  | "interpretation"
+  | "synthesis"
+  | "open_question"
+  | "no_text_basis";
+
+/** M13b：校验通过回答里的 Claim 块（12.1 answer_blocks，v1.12）。 */
+export interface StudyAnswerBlock {
+  claim_id: string;
+  text: string;
+  claim_type: string;
+  frame: string;
+  author_key: string | null;
+  evidence_span_ids: string[];
+  citation_ids: string[];
+  support: SupportLevel;
+}
+
 export interface StudyRun {
   id: string;
   session_id: string;

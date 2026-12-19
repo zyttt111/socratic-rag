@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     graph_trace_path: Path | None = None
     # M12 图路径开关（spec 18.1，v1.9）：false 走 M11 直接 Loop；true 走 LangGraph 图。
     study_graph_enabled: bool = False
+    # M13b 支持度 judge 抽样（spec 12.1，v1.12）：默认关闭，仅写 support_audit 审计。
+    support_judge_enabled: bool = False
 
     @property
     def database_url(self) -> str:

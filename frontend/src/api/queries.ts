@@ -395,7 +395,16 @@ export function useCreateStudyRun() {
       query: string;
       mode: string;
       anchor: StudyAnchorBody;
+      client_context?: Record<string, unknown>;
     }) => api.post<StudyRunCreated>("/study/runs", body),
+  });
+}
+
+/** M13b：用户显式选择「转为一般性讨论」，后端在同一会话创建新 Run。 */
+export function useGeneralDiscussionRun() {
+  return useMutation({
+    mutationFn: (runId: string) =>
+      api.post<StudyRunCreated>(`/study/runs/${runId}/general-discussion`),
   });
 }
 

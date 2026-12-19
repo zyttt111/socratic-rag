@@ -1197,3 +1197,80 @@ a.shelf-title:hover {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* M13b：Claim 支持度、拒答卡与一般性讨论 */
+.claim-list {
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.claim-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.claim-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.claim-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.support-badge {
+  border-color: #8a94a6;
+  color: #3d4656;
+}
+
+.support-direct_text {
+  border-color: #2e7d32;
+  color: #2e7d32;
+}
+
+.support-interpretation,
+.support-no_text_basis {
+  border-color: var(--warn, #b58900);
+  color: var(--warn, #b58900);
+}
+
+.study-refusal-card {
+  border: 1px solid #d8d2c4;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 8px 0;
+  background: #fbf8f1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.study-refusal-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.study-refusal-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.discussion-message {
+  border-left: 3px solid var(--warn, #b58900);
+  background: #fbf8f1;
+}
+
+.study-discussion-disclaimer {
+  margin: 0.2rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}

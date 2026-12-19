@@ -24,6 +24,7 @@ from app.domain.models import (
     EvidencePacket,
     StudyAnswer,
 )
+from app.services.claim_support import claim_support_level
 
 # 12.2：`textual_fact` 必须由原文（primary_text）Span 支撑。
 _PRIMARY_ROLES = frozenset({SourceRole.PRIMARY_TEXT.value})
@@ -389,6 +390,13 @@ def build_final_payload(
         if span_id and citation_id:
             citation_by_span.setdefault(span_id, citation_id)
 
+    discussion_mode = bool(answer.discussion_mode or answer.general_discussion is not None)
+    role_by_span: dict[str, str] = {}
+    for packet in evidence_packets:
+        for group in packet.groups:
+            for item in group.items:
+                role_by_span.setdefault(item.span_id, item.source_role.value)
+
     answer_blocks: list[dict[str, Any]] = []
     for index, claim in enumerate(answer.claims, start=1):
         answer_blocks.append(
@@ -404,10 +412,14 @@ def build_final_payload(
                     for span_id in claim.evidence_span_ids
                     if span_id in citation_by_span
                 ],
+                "support": claim_support_level(
+                    claim,
+                    role_by_span,
+                    discussion_mode=discussion_mode,
+                    mode=mode,
+                ),
             }
         )
-
-    discussion_mode = bool(answer.discussion_mode or answer.general_discussion is not None)
     groups = _merged_groups(evidence_packets)
     missing_authors: list[str] = []
     for packet in evidence_packets:

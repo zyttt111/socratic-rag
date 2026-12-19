@@ -26,7 +26,7 @@ from app.agent.prompts import prompt_path
 from app.config import Settings, get_settings
 from app.domain.enums import AnswerStatus, RunStatus, SourceRole, StudyMode
 from app.domain.harness import AgentLoopRequest, AgentLoopResult
-from app.domain.models import BookScope, EvidencePacket, ReadingAnchor
+from app.domain.models import BookScope, EvidencePacket, ReadingAnchor, StudyAnswer
 from app.domain.study import (
     ResumeCreate,
     RunCreate,
@@ -341,6 +341,7 @@ def _validate_draft_answer(
     scope: BookScope,
     anchor: ReadingAnchor | None,
     mode: StudyMode,
+    discussion_requested: bool = False,
 ) -> dict[str, Any]:
     """M13a 直接 Loop 路径：解析并校验最终 draft（spec 11.11）。"""
     text = str((result.message or {}).get("content") or "").strip()
@@ -403,6 +404,7 @@ def _validate_draft_answer(
         mode=mode,
         span_integrity=inspection.integrity,
         known_span_ids=inspection.known_span_ids,
+        discussion_requested=discussion_requested,
     )
     if not validation.ok:
         return {
@@ -480,6 +482,7 @@ def _load_loop_inputs(session: Session, run_id: str) -> tuple[StudyRun, AgentLoo
         ReadingAnchor.model_validate(request["anchor"]) if request.get("anchor") else None
     )
     scope = BookScope.model_validate(request.get("scope") or {})
+    client_context = dict(request.get("client_context") or {})
     return run, AgentLoopRequest(
         question=str(request.get("query") or ""),
         mode=StudyMode(request.get("mode") or StudyMode.LOCATE.value),
@@ -487,6 +490,8 @@ def _load_loop_inputs(session: Session, run_id: str) -> tuple[StudyRun, AgentLoo
         scope=scope,
         history=_history_for(session, run.session_id, run.id),
         session_id=run.session_id,
+        discussion_mode=bool(client_context.get("discussion_mode")),
+        expand_retrieval=bool(client_context.get("expand_retrieval")),
     )
 
 
@@ -557,7 +562,52 @@ async def execute_run(
         finally:
             runtime.close()
 
-    _finish_run(run_id, result, emitter, settings, scope)
+    support_audit = None
+    if (
+        getattr(settings, "support_judge_enabled", False)
+        and gateway is not None
+        and result.status == "draft"
+    ):
+        with get_session_factory()() as audit_session:
+            audit_run = study_repo.get_run(audit_session, run_id)
+            question = str((audit_run.request_json or {}).get("query")) if audit_run else ""
+        support_audit = await _support_audit_for_result(
+            run_id, result, gateway=gateway, scope=scope, question=question
+        )
+    _finish_run(run_id, result, emitter, settings, scope, support_audit=support_audit)
+
+
+async def _support_audit_for_result(
+    run_id: str,
+    result: AgentLoopResult,
+    *,
+    gateway: Any,
+    scope: BookScope,
+    question: str = "",
+) -> list[dict[str, str]] | None:
+    """可选 judge 抽样（D81）：仅当 SUPPORT_JUDGE_ENABLED=true；失败返回 None。"""
+    from app.services import claim_support
+
+    text = str((result.message or {}).get("content") or "").strip()
+    try:
+        answer = output_service.parse_study_answer(text)
+    except output_service.StudyAnswerFormatError:
+        return None
+    if not answer.claims:
+        return None
+    try:
+        with get_session_factory()() as session:
+            packet = evidence_service.build_evidence_packet(
+                session, span_ids=list(result.evidence_span_ids), scope=scope
+            )
+        items = [item for group in packet.groups for item in group.items]
+        items = [item for item in items if item.exact_text]
+        return await claim_support.sample_support_audit(
+            answer=answer, items=items, gateway=gateway, question=question
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不影响终态
+        logger.warning("support_audit 抽样失败（不影响 Run）", extra={"run_id": run_id})
+        return None
 
 
 async def _execute_graph(
@@ -602,7 +652,55 @@ async def _execute_graph(
     if outcome.interrupted:
         _mark_awaiting_confirmation(run_id, outcome.interrupt or {})
         return
-    _finish_graph_outcome(run_id, outcome.state, emitter, settings, scope)
+    support_audit = None
+    if getattr(settings, "support_judge_enabled", False) and gateway is not None:
+        support_audit = await _support_audit_for_state(
+            outcome.state, gateway=gateway, scope=scope
+        )
+    _finish_graph_outcome(
+        run_id, outcome.state, emitter, settings, scope, support_audit=support_audit
+    )
+
+
+async def _support_audit_for_state(
+    state: dict[str, Any],
+    *,
+    gateway: Any,
+    scope: BookScope,
+) -> list[dict[str, str]] | None:
+    """图路径的可选 judge 抽样（D81）：失败返回 None，不影响终态。"""
+    from app.services import claim_support
+
+    answer_raw = state.get("answer") or {}
+    try:
+        answer = StudyAnswer.model_validate(answer_raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if not answer.claims or not state.get("validated_answer"):
+        return None
+    final_payload = state.get("final_payload") or {}
+    if final_payload.get("discussion_mode"):
+        return None
+    items = []
+    try:
+        with get_session_factory()() as session:
+            packet = evidence_service.build_evidence_packet(
+                session,
+                span_ids=list(state.get("evidence") or []),
+                scope=scope,
+            )
+        items = [
+            item for group in packet.groups for item in group.items if item.exact_text
+        ]
+        return await claim_support.sample_support_audit(
+            answer=answer,
+            items=items,
+            gateway=gateway,
+            question=str(state.get("user_query") or ""),
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不影响终态
+        logger.warning("support_audit 抽样失败（图路径，不影响 Run）")
+        return None
 
 
 def _client_context_for_run(run_id: str) -> dict[str, Any]:
@@ -631,6 +729,8 @@ def _finish_graph_outcome(
     emitter: EventEmitter,
     settings: Settings,
     scope: BookScope,
+    *,
+    support_audit: list[dict[str, str]] | None = None,
 ) -> None:
     """图终态落库：final_payload/消息/事件与直接 Loop 的 `_finish_run` 保持语义一致。"""
     loop_outcome = state.get("loop_outcome") or None
@@ -658,7 +758,9 @@ def _finish_graph_outcome(
         )
         _finish_run(run_id, result, emitter, settings, scope)
         return
-    _finish_graph_completed(run_id, state, emitter, settings, scope)
+    _finish_graph_completed(
+        run_id, state, emitter, settings, scope, support_audit=support_audit
+    )
 
 
 def _finish_graph_completed(
@@ -667,8 +769,12 @@ def _finish_graph_completed(
     emitter: EventEmitter,
     settings: Settings,
     scope: BookScope,
+    *,
+    support_audit: list[dict[str, str]] | None = None,
 ) -> None:
     final_payload = dict(state.get("final_payload") or {})
+    if support_audit:
+        final_payload["support_audit"] = list(support_audit)
     answer_text = str(state.get("answer_text") or "")
     evidence_ids = list(state.get("evidence") or [])
     citations_evidence = list(state.get("citations_evidence") or [])
@@ -701,22 +807,35 @@ def _finish_graph_completed(
                 "run.completed",
                 {"status": RunStatus.COMPLETED.value, "validated": False},
             )
-        study_repo.append_message(
-            session,
-            session_id=session_id,
-            run_id=run_id,
-            role="assistant",
-            content={
+        if validated_answer:
+            content = _validated_message_content(
+                answer=_answer_from_state(state),
+                final_payload=final_payload,
+                evidence_span_ids=evidence_ids,
+                steps=int(state.get("loop_steps") or 0),
+                usage=dict(state.get("loop_usage") or {}),
+                **({"resumed_decision": final_payload.get("resumed_decision")} if final_payload.get("resumed_decision") else {}),
+            )
+        else:
+            content = {
                 "text": answer_text,
-                "validated": validated_answer,
-                "draft": not validated_answer,
+                "validated": False,
+                "draft": True,
                 "answer_status": final_payload.get("status"),
                 "evidence_span_ids": evidence_ids,
                 "claim_count": len(final_payload.get("answer_blocks") or []),
                 "steps": int(state.get("loop_steps") or 0),
                 "usage": dict(state.get("loop_usage") or {}),
                 **({"resumed_decision": final_payload.get("resumed_decision")} if final_payload.get("resumed_decision") else {}),
-            },
+            }
+        if final_payload.get("discussion_mode"):
+            citations_evidence = []
+        study_repo.append_message(
+            session,
+            session_id=session_id,
+            run_id=run_id,
+            role="assistant",
+            content=content,
             anchor=anchor_dict,
             citations=citations_evidence,
             origin="assistant",
@@ -731,12 +850,70 @@ def _finish_graph_completed(
 
 
 
+def _validated_message_content(
+    *,
+    answer: Any,
+    final_payload: dict[str, Any],
+    evidence_span_ids: list[str],
+    steps: int = 0,
+    usage: dict[str, Any] | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """校验通过的回答消息 content_json（8.7 v1.12）：含 answer_blocks 与讨论标记。"""
+    discussion_mode = bool(final_payload.get("discussion_mode"))
+    disclaimer = None
+    general = getattr(answer, "general_discussion", None)
+    if general is not None:
+        disclaimer = getattr(general, "disclaimer", None)
+    content: dict[str, Any] = {
+        "text": _draft_message_text(answer),
+        "validated": True,
+        "draft": False,
+        "answer_status": final_payload.get("status"),
+        "evidence_span_ids": list(evidence_span_ids),
+        "claim_count": len(final_payload.get("answer_blocks") or []),
+        "answer_blocks": list(final_payload.get("answer_blocks") or []),
+        "discussion_mode": discussion_mode,
+        "disclaimer": disclaimer,
+        "steps": steps,
+        "usage": dict(usage or {}),
+    }
+    content.update(extra)
+    return content
+
+
+def _disclaimer_for_state(state: dict[str, Any]) -> str | None:
+    answer = state.get("answer") or {}
+    if isinstance(answer, dict):
+        general = answer.get("general_discussion")
+        if isinstance(general, dict):
+            value = general.get("disclaimer")
+            return str(value) if value else None
+    return None
+
+
+def _answer_from_state(state: dict[str, Any]) -> Any:
+    """从图状态恢复 StudyAnswer；缺失时用空答案占位（仅用于消息文本提取）。"""
+    from app.domain.enums import AnswerStatus
+    from app.domain.models import StudyAnswer
+
+    raw = state.get("answer")
+    if isinstance(raw, dict):
+        try:
+            return StudyAnswer.model_validate(raw)
+        except Exception:  # noqa: BLE001
+            pass
+    return StudyAnswer(status=AnswerStatus.INSUFFICIENT_EVIDENCE)
+
+
 def _finish_run(
     run_id: str,
     result: AgentLoopResult,
     emitter: EventEmitter,
     settings: Settings,
     scope: BookScope,
+    *,
+    support_audit: list[dict[str, str]] | None = None,
 ) -> None:
     """终态落库：状态机、证据事件、消息与 final_payload（8.7 v1.8）。
 
@@ -751,6 +928,8 @@ def _finish_run(
         anchor_dict = (run.request_json or {}).get("anchor")
         anchor = ReadingAnchor.model_validate(anchor_dict) if anchor_dict else None
         mode = StudyMode((run.request_json or {}).get("mode") or StudyMode.LOCATE.value)
+        client_context = dict((run.request_json or {}).get("client_context") or {})
+        discussion_requested = bool(client_context.get("discussion_mode"))
         try:
             citations = _evidence_citations(session, result.evidence_span_ids, scope)
         except ServiceError:
@@ -790,10 +969,16 @@ def _finish_run(
                 scope=scope,
                 anchor=anchor,
                 mode=mode,
+                discussion_requested=discussion_requested,
             )
             if validated["ok"]:
                 final_payload = validated["final_payload"]
-                citations = validated["citations_evidence"]
+                if final_payload.get("discussion_mode"):
+                    citations = []
+                else:
+                    citations = validated["citations_evidence"]
+                if support_audit:
+                    final_payload["support_audit"] = list(support_audit)
             else:
                 final_payload = None
         # 只读阶段结束：释放任何隐式读事务后再跨连接发事件
@@ -878,16 +1063,13 @@ def _finish_run(
                     session_id=session_id,
                     run_id=run_id,
                     role="assistant",
-                    content={
-                        "text": _draft_message_text(validated["answer"]),
-                        "validated": True,
-                        "draft": False,
-                        "answer_status": validated["final_payload"]["status"],
-                        "evidence_span_ids": list(result.evidence_span_ids),
-                        "claim_count": len(validated["answer"].claims),
-                        "steps": result.steps,
-                        "usage": result.usage,
-                    },
+                    content=_validated_message_content(
+                        answer=validated["answer"],
+                        final_payload=validated["final_payload"],
+                        evidence_span_ids=list(result.evidence_span_ids),
+                        steps=result.steps,
+                        usage=result.usage,
+                    ),
                     anchor=anchor_dict,
                     citations=citations,
                     origin="assistant",
@@ -1303,7 +1485,14 @@ async def resume_graph_run(
     if outcome.interrupted:
         _mark_awaiting_confirmation(run_id, outcome.interrupt or {})
         return
-    _finish_graph_outcome(run_id, outcome.state, emitter, settings, scope)
+    support_audit = None
+    if getattr(settings, "support_judge_enabled", False) and gateway is not None:
+        support_audit = await _support_audit_for_state(
+            outcome.state, gateway=gateway, scope=scope
+        )
+    _finish_graph_outcome(
+        run_id, outcome.state, emitter, settings, scope, support_audit=support_audit
+    )
 
 
 def _fail_resume_checkpoint_missing(run_id: str, emitter: EventEmitter) -> None:
@@ -1315,16 +1504,86 @@ def _fail_resume_checkpoint_missing(run_id: str, emitter: EventEmitter) -> None:
     _finish_run(run_id, result, emitter, get_settings(), BookScope())
 
 
-def general_discussion_unavailable(session: Session, run_id: str) -> None:
+def general_discussion_run(
+    session: Session,
+    run_id: str,
+    *,
+    manager: RunManager,
+    settings: Settings | None = None,
+) -> StudyRun:
+    """用户显式选择「转为一般性讨论」（spec 8.6、14.5，v1.12/M13b）。
+
+    仅对已完成且 `insufficient_evidence`／`needs_user_input` 的 Run 可用；在同一会话
+    创建新 Run（`client_context.discussion_mode=true`），原 Run 不被改写。
+    """
+    settings = settings or manager.settings
     run = study_repo.get_run(session, run_id)
     if run is None:
         raise ServiceError("RUN_NOT_FOUND", "学习 Run 不存在。", 404, {"run_id": run_id})
-    raise ServiceError(
-        "INVALID_ARGUMENTS",
-        "一般性讨论将在 M13b/M14 接入后可用。",
-        422,
-        {"reason": "not_available"},
+    if not manager.available():
+        raise ServiceError(
+            "PROVIDER_UNAVAILABLE", "模型尚未配置，无法发起一般性讨论。", 409
+        )
+    payload = run.final_payload or {}
+    status = payload.get("status")
+    if (
+        run.status != RunStatus.COMPLETED.value
+        or not isinstance(payload, dict)
+        or status not in {
+            AnswerStatus.INSUFFICIENT_EVIDENCE.value,
+            AnswerStatus.NEEDS_USER_INPUT.value,
+        }
+    ):
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            "仅无证据拒答的已完成 Run 可以转为一般性讨论。",
+            422,
+            {"reason": "discussion_not_applicable", "run_id": run_id, "status": run.status},
+        )
+    study_session = study_repo.get_session(session, run.session_id)
+    if study_session is None:
+        raise ServiceError(
+            "SESSION_NOT_FOUND", "学习会话不存在。", 404, {"session_id": run.session_id}
+        )
+    request = dict(run.request_json or {})
+    mode_value = str(request.get("mode") or StudyMode.LOCATE.value)
+    mode = StudyMode(mode_value)
+    if mode not in M11_MODES:
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            f"模式 {mode.value} 尚未接入（当前仅支持 locate）。",
+            422,
+            {"mode": mode.value, "reason": "mode_not_available"},
+        )
+    client_context = dict(request.get("client_context") or {})
+    client_context["discussion_mode"] = True
+    client_context["discussion_source_run_id"] = run_id
+    new_request = {
+        "query": str(request.get("query") or ""),
+        "mode": mode.value,
+        "anchor": request.get("anchor"),
+        "scope": request.get("scope") or {},
+        "client_context": client_context,
+    }
+    new_run = study_repo.create_run(
+        session,
+        session_id=study_session.id,
+        model_name=settings.model_name or "fake",
+        prompt_version=_prompt_version(mode),
+        request_json=new_request,
     )
+    study_repo.append_message(
+        session,
+        session_id=study_session.id,
+        run_id=new_run.id,
+        role="user",
+        content={"text": new_request["query"], "discussion_mode": True},
+        anchor=request.get("anchor"),
+        origin="user",
+    )
+    session.commit()
+    manager.submit(new_run.id)
+    return new_run
 
 
 # ---------------------------------------------------------------------------
@@ -1375,7 +1634,7 @@ __all__ = [
     "events_url_for",
     "execute_run",
     "fail_run_unexpected",
-    "general_discussion_unavailable",
+    "general_discussion_run",
     "resume_run",
     "serialize_message",
     "serialize_run",

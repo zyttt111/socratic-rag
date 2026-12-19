@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { errorText } from "../../api/client";
 import {
   useCancelStudyRun,
   useCreateStudyRun,
+  useGeneralDiscussionRun,
   useResumeStudyRun,
   useStudyMessages,
   useStudyRun,
@@ -14,8 +16,10 @@ import type { StudyAnchorBody, StudyResumeBody } from "../../api/queries";
 import type {
   DocumentDetail,
   EvidenceItem,
+  StudyAnswerBlock,
   StudyInterrupt,
   StudyMessage,
+  SupportLevel,
 } from "../../api/types";
 import { StudyInterruptCard } from "./StudyInterruptCard";
 import { useReaderStore } from "../reader/readerStore";
@@ -43,6 +47,55 @@ const ROLE_LABELS: Record<string, string> = {
   ai_interpretation: "AI 解释",
   learner_note: "我的笔记",
 };
+
+/** M13b：Claim 支持度徽章与说明（12.1 v1.12）。 */
+export const SUPPORT_LABELS: Record<SupportLevel, string> = {
+  direct_text: "原文直证",
+  commentary: "注释依据",
+  anchored_interpretation: "有证据的 AI 解释",
+  interpretation: "AI 解释",
+  synthesis: "AI 综合",
+  open_question: "待定问题",
+  no_text_basis: "无原文依据",
+};
+
+function asAnswerBlocks(value: unknown): StudyAnswerBlock[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(
+    (item): item is StudyAnswerBlock =>
+      typeof item === "object" &&
+      item !== null &&
+      typeof (item as { claim_id?: unknown }).claim_id === "string" &&
+      typeof (item as { text?: unknown }).text === "string",
+  );
+}
+
+function citationForSpan(
+  citations: EvidenceItem[],
+  spanId: string,
+): EvidenceItem | undefined {
+  return citations.find((item) => item.span_id === spanId);
+}
+
+function ClaimEvidence({
+  claim,
+  citations,
+  onOpenAnchor,
+}: {
+  claim: StudyAnswerBlock;
+  citations: EvidenceItem[];
+  onOpenAnchor: (target: NoteAnchorTarget) => void;
+}) {
+  const items = claim.evidence_span_ids
+    .map((spanId) => citationForSpan(citations, spanId))
+    .filter((item): item is EvidenceItem => item !== undefined);
+  if (items.length === 0) {
+    return null;
+  }
+  return <EvidenceCards citations={items} onOpenAnchor={onOpenAnchor} />;
+}
 
 function buildAnchor(document: DocumentDetail, sectionId: string, blockId: string, start: number | null, end: number | null): StudyAnchorBody | null {
   if (!document.work_id || !document.edition_id) {
@@ -108,6 +161,10 @@ function MessageView({
     status?: unknown;
     error_code?: unknown;
     message?: unknown;
+    discussion_mode?: unknown;
+    disclaimer?: unknown;
+    answer_status?: unknown;
+    answer_blocks?: unknown;
   };
   const citations = message.citations ?? [];
   if (message.role === "user") {
@@ -131,6 +188,20 @@ function MessageView({
     );
   }
   const validated = content.validated === true;
+  const discussionMode = content.discussion_mode === true;
+  const answerBlocks = validated ? asAnswerBlocks(content.answer_blocks) : [];
+  if (discussionMode) {
+    return (
+      <li className="study-message role-assistant discussion-message">
+        <span className="badge badge-origin origin-ai">AI 一般性讨论</span>
+        <span className="badge badge-unvalidated">无原文依据</span>
+        <p className="study-text">{String(content.text ?? "")}</p>
+        <p className="study-discussion-disclaimer">
+          {String(content.disclaimer ?? "该段为一般性讨论，无当前书库原文依据。")}
+        </p>
+      </li>
+    );
+  }
   return (
     <li className="study-message role-assistant">
       <span className="badge badge-origin origin-ai">
@@ -145,16 +216,43 @@ function MessageView({
           未经 M13 校验
         </span>
       )}
-      <p className="study-text">{String(content.text ?? "")}</p>
-      <EvidenceCards citations={citations} onOpenAnchor={onOpenAnchor} />
+      {answerBlocks.length > 0 ? (
+        <ul className="claim-list" aria-label="回答要点">
+          {answerBlocks.map((claim) => (
+            <li key={claim.claim_id} className="claim-block">
+              <div className="claim-head">
+                <span className="claim-text">{claim.text}</span>
+                <span
+                  className={`badge support-badge support-${claim.support}`}
+                  title="确定性支持度（spec 12.1）"
+                >
+                  {SUPPORT_LABELS[claim.support] ?? claim.support}
+                </span>
+              </div>
+              <ClaimEvidence
+                claim={claim}
+                citations={citations}
+                onOpenAnchor={onOpenAnchor}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="study-text">{String(content.text ?? "")}</p>
+      )}
+      {answerBlocks.length === 0 ? (
+        <EvidenceCards citations={citations} onOpenAnchor={onOpenAnchor} />
+      ) : null}
     </li>
   );
 }
 
 /** 阅读页右栏会话面板（M11/EX3）。流式状态是临时的，会话与消息以服务端为准。 */
 export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
+  const navigate = useNavigate();
   const anchor = useReaderStore((state) => state.anchor);
   const [query, setQuery] = useState("");
+  const [discussionBusy, setDiscussionBusy] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [events, setEvents] = useState<StudyEventEnvelope[]>([]);
   const [cancelling, setCancelling] = useState(false);
@@ -182,6 +280,7 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
   const createRun = useCreateStudyRun();
   const cancelRun = useCancelStudyRun();
   const resumeRun = useResumeStudyRun();
+  const generalDiscussionRun = useGeneralDiscussionRun();
   // 刷新恢复：active_run_id 指向 awaiting_confirmation 时从 GET /study/runs/{id} 取 interrupt
   const activeRunQuery = useStudyRun(activeRunId, activeRunId !== null);
   const messagesRefetch = messagesQuery.refetch;
@@ -343,6 +442,103 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
 
   const messages = messagesQuery.data ?? [];
   const runResults = activeRunId ? resultMessagesFor(messages, activeRunId) : [];
+  const lastResult = runResults.length > 0 ? runResults[runResults.length - 1] : null;
+  const lastResultContent = (lastResult?.content ?? {}) as {
+    answer_status?: unknown;
+    needs_user_input?: unknown;
+    error_code?: unknown;
+  };
+  const resultStatus =
+    typeof lastResultContent.answer_status === "string"
+      ? lastResultContent.answer_status
+      : aggregate.answerStatus;
+  const refusedRunId =
+    activeRunId && runTerminal && aggregate.status === "completed"
+      ? resultStatus === "insufficient_evidence" ||
+        (resultStatus === "needs_user_input" &&
+          lastResultContent.needs_user_input === true &&
+          lastResultContent.error_code === "NO_EVIDENCE")
+        ? activeRunId
+        : null
+      : null;
+  const refusedQuery = useMemo(() => {
+    if (!refusedRunId) {
+      return "";
+    }
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i];
+      if (message.run_id === refusedRunId && message.role === "user") {
+        return String((message.content as { text?: unknown }).text ?? "");
+      }
+    }
+    return "";
+  }, [messages, refusedRunId]);
+
+  const startNewRun = useCallback(
+    (
+      body: {
+        query: string;
+        client_context?: Record<string, unknown>;
+      },
+    ) => {
+      if (!sessionId || !studyAnchor) {
+        return;
+      }
+      setRunError(null);
+      setEvents([]);
+      setStreamError(false);
+      setPolledTerminal(null);
+      setInterrupt(null);
+      setInterruptError(null);
+      createRun.mutate(
+        {
+          session_id: sessionId,
+          query: body.query,
+          mode: "locate",
+          anchor: studyAnchor,
+          ...(body.client_context ? { client_context: body.client_context } : {}),
+        },
+        {
+          onSuccess: (created) => {
+            if (created) {
+              setActiveRunId(created.run_id);
+            }
+          },
+          onError: (error) => setRunError(errorText(error)),
+        },
+      );
+    },
+    [sessionId, studyAnchor, createRun],
+  );
+
+  const onExpandRetrieval = useCallback(() => {
+    if (refusedQuery) {
+      startNewRun({ query: refusedQuery, client_context: { expand_retrieval: true } });
+    }
+  }, [refusedQuery, startNewRun]);
+
+  const onGeneralDiscussion = useCallback(() => {
+    if (!refusedRunId) {
+      return;
+    }
+    setDiscussionBusy(true);
+    setRunError(null);
+    generalDiscussionRun.mutate(refusedRunId, {
+      onSuccess: (created) => {
+        setDiscussionBusy(false);
+        if (created) {
+          setEvents([]);
+          setStreamError(false);
+          setPolledTerminal(null);
+          setActiveRunId(created.run_id);
+        }
+      },
+      onError: (error) => {
+        setDiscussionBusy(false);
+        setRunError(errorText(error));
+      },
+    });
+  }, [refusedRunId, generalDiscussionRun]);
 
   return (
     <section className="study-panel" aria-label="AI 会话">
@@ -394,6 +590,33 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
           error={interruptError}
           onSubmit={onResume}
         />
+      ) : null}
+
+      {refusedRunId ? (
+        <section className="study-refusal-card" aria-label="拒答卡">
+          <p className="study-refusal-title">未在当前书库中找到足够依据。</p>
+          <div className="study-refusal-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={!refusedQuery || discussionBusy}
+              onClick={onExpandRetrieval}
+            >
+              扩大检索
+            </button>
+            <button type="button" className="button" onClick={() => navigate("/library")}>
+              更换书籍
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={discussionBusy}
+              onClick={onGeneralDiscussion}
+            >
+              转为一般性讨论
+            </button>
+          </div>
+        </section>
       ) : null}
 
       {runTerminal ? (

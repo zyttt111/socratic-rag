@@ -19,7 +19,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
@@ -143,13 +143,25 @@ def post_resume(
     return study_service.serialize_run(run)
 
 
-@router.post("/runs/{run_id}/general-discussion")
+@router.post(
+    "/runs/{run_id}/general-discussion",
+    status_code=202,
+    response_model=StudyRunCreated,
+)
 def post_general_discussion(
     run_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ):
-    study_service.general_discussion_unavailable(session, run_id)
-    return Response(status_code=204)
+    manager = get_run_manager()
+    run = study_service.general_discussion_run(
+        session, run_id, manager=manager, settings=manager.settings
+    )
+    return StudyRunCreated(
+        run_id=run.id,
+        session_id=run.session_id,
+        status=run.status,
+        events_url=study_service.events_url_for(run.id),
+    )
 
 
 @router.get("/runs/{run_id}/trace", response_model=StudyTraceView)

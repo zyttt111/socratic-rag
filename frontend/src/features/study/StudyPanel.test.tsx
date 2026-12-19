@@ -590,3 +590,354 @@ describe("StudyPanel M12 中断卡", () => {
     expect(screen.getByRole("region", { name: "澄清卡" })).toBeTruthy();
   });
 });
+
+describe("StudyPanel M13b 支持度、拒答卡与一般性讨论", () => {
+  function validatedMessage(blocks: unknown[], citations: unknown[] = []) {
+    return {
+      id: "m_valid",
+      session_id: SESSION_ID,
+      run_id: "run_old",
+      ordinal: 2,
+      role: "assistant",
+      content: {
+        text: "已校验回答",
+        validated: true,
+        draft: false,
+        answer_status: "answered",
+        answer_blocks: blocks,
+        discussion_mode: false,
+        disclaimer: null,
+      },
+      anchor: null,
+      citations,
+      origin: "assistant",
+      created_at: null,
+    };
+  }
+
+  function refusalRun() {
+    return {
+      id: RUN_ID,
+      session_id: SESSION_ID,
+      status: "completed",
+      request: null,
+      model_name: "fake",
+      prompt_version: "locate-x",
+      started_at: null,
+      ended_at: null,
+      error_code: null,
+      final_payload: {
+        run_id: RUN_ID,
+        status: "insufficient_evidence",
+        answer_blocks: [],
+        evidence_groups: [],
+        citations: [],
+        teaching: null,
+        discussion_mode: false,
+        missing_authors: [],
+        memory_proposals: [],
+        warnings: ["NO_EVIDENCE"],
+      },
+      interrupt: null,
+      events_url: `/api/v1/study/runs/${RUN_ID}/events`,
+      created_at: null,
+      updated_at: null,
+    };
+  }
+
+  function refusalHistory() {
+    return {
+      session_id: SESSION_ID,
+      total: 2,
+      items: [
+        {
+          id: "m1",
+          session_id: SESSION_ID,
+          run_id: RUN_ID,
+          ordinal: 1,
+          role: "user",
+          content: { text: "这段话在说什么？" },
+          anchor: null,
+          citations: null,
+          origin: "user",
+          created_at: null,
+        },
+        {
+          id: "m2",
+          session_id: SESSION_ID,
+          run_id: RUN_ID,
+          ordinal: 2,
+          role: "assistant",
+          content: { text: "未在当前书库中找到足够依据。", validated: true, draft: false, answer_status: "insufficient_evidence" },
+          anchor: null,
+          citations: [],
+          origin: "assistant",
+          created_at: null,
+        },
+      ],
+    };
+  }
+
+  it("renders claim blocks with support badges and links only claim evidence", async () => {
+    const spanText = {
+      span_id: "span_1",
+      document_id: DOC,
+      author_key: "plato",
+      work_title: "理想国",
+      section_path: ["第七卷"],
+      block_id: "b1",
+      start: 0,
+      end: 4,
+      exact_text: "洞穴原文",
+      source_role: "primary_text",
+    };
+    const spanNote = {
+      ...spanText,
+      span_id: "span_2",
+      exact_text: "注释原文",
+      source_role: "translator_note",
+    };
+    const routes = replaceRoute(
+      baseRoutes(),
+      {
+        method: "GET",
+        path: `/api/v1/study/sessions/${SESSION_ID}/messages`,
+        handler: {
+          session_id: SESSION_ID,
+          total: 2,
+          items: [
+            {
+              id: "m1",
+              session_id: SESSION_ID,
+              run_id: "run_old",
+              ordinal: 1,
+              role: "user",
+              content: { text: "问题" },
+              anchor: null,
+              citations: null,
+              origin: "user",
+              created_at: null,
+            },
+            validatedMessage(
+              [
+                {
+                  claim_id: "claim_1",
+                  text: "原文事实",
+                  claim_type: "textual_fact",
+                  frame: "per_author",
+                  author_key: "plato",
+                  evidence_span_ids: ["span_1"],
+                  citation_ids: ["cit_1"],
+                  support: "direct_text",
+                },
+                {
+                  claim_id: "claim_2",
+                  text: "AI 解释",
+                  claim_type: "ai_interpretation",
+                  frame: "per_author",
+                  author_key: "plato",
+                  evidence_span_ids: ["span_2"],
+                  citation_ids: ["cit_2"],
+                  support: "commentary",
+                },
+              ],
+              [spanText, spanNote],
+            ),
+          ],
+        },
+      },
+    );
+    installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    expect(await screen.findByText("原文事实")).toBeTruthy();
+    expect(screen.getByText("原文直证")).toBeTruthy();
+    expect(screen.getByText("注释依据")).toBeTruthy();
+    const claims = screen.getAllByRole("listitem").filter((el) => el.className === "claim-block");
+    expect(claims).toHaveLength(2);
+    expect(within(claims[0]).getByText("洞穴原文")).toBeTruthy();
+    expect(within(claims[0]).queryByText("注释原文")).toBeNull();
+    expect(within(claims[1]).getByText("注释原文")).toBeTruthy();
+    expect(within(claims[1]).queryByText("洞穴原文")).toBeNull();
+  });
+
+  function refusalRoutes(overrides: Route[] = []) {
+    let routes = baseRoutes();
+    routes = replaceRoute(routes, {
+      method: "POST",
+      path: "/api/v1/study/sessions",
+      handler: sessionPayload({ active_run_id: RUN_ID }),
+    });
+    routes = replaceRoute(routes, {
+      method: "GET",
+      path: `/api/v1/study/runs/${RUN_ID}`,
+      handler: refusalRun(),
+    });
+    routes = replaceRoute(routes, {
+      method: "GET",
+      path: `/api/v1/study/sessions/${SESSION_ID}/messages`,
+      handler: refusalHistory(),
+    });
+    for (const route of overrides) {
+      routes = replaceRoute(routes, route);
+    }
+    return routes;
+  }
+
+  async function mountRefusalCard(overrides: Route[] = []) {
+    const routes = refusalRoutes(overrides);
+    const mock = installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    await waitFor(() => expect(sources.length).toBe(1));
+    await act(async () => {
+      sources[0].emit(envelope(0, "run.started", { status: "running" }));
+      sources[0].emit(
+        envelope(1, "run.completed", {
+          status: "completed",
+          answer_status: "insufficient_evidence",
+          validated: true,
+        }),
+      );
+    });
+    const card = await screen.findByRole("region", { name: "拒答卡" });
+    return { card, mock };
+  }
+
+  it("refusal card expand retrieval creates a new run with expand_retrieval flag", async () => {
+    const { card, mock } = await mountRefusalCard([
+      {
+        method: "POST",
+        path: "/api/v1/study/runs",
+        handler: {
+          run_id: "run_expand",
+          session_id: SESSION_ID,
+          status: "pending",
+          events_url: "/api/v1/study/runs/run_expand/events",
+        },
+      },
+    ]);
+    expect(within(card).getByText("未在当前书库中找到足够依据。")).toBeTruthy();
+    await userEvent.setup().click(within(card).getByRole("button", { name: "扩大检索" }));
+    await waitFor(() => expect(mock.all("POST", "/api/v1/study/runs").length).toBe(1));
+    expect(mock.all("POST", "/api/v1/study/runs")[0].body).toMatchObject({
+      session_id: SESSION_ID,
+      query: "这段话在说什么？",
+      mode: "locate",
+      client_context: { expand_retrieval: true },
+    });
+  });
+
+  it("refusal card general discussion calls endpoint", async () => {
+    const overrides: Route[] = [
+      {
+        method: "POST",
+        path: `/api/v1/study/runs/${RUN_ID}/general-discussion`,
+        handler: {
+          run_id: "run_discussion",
+          session_id: SESSION_ID,
+          status: "pending",
+          events_url: "/api/v1/study/runs/run_discussion/events",
+        },
+      },
+    ];
+    const routes = refusalRoutes(overrides);
+    const mock = installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    await waitFor(() => expect(sources.length).toBe(1));
+    await act(async () => {
+      sources[0].emit(envelope(0, "run.started", { status: "running" }));
+      sources[0].emit(
+        envelope(1, "run.completed", {
+          status: "completed",
+          answer_status: "insufficient_evidence",
+          validated: true,
+        }),
+      );
+    });
+    const card = await screen.findByRole("region", { name: "拒答卡" });
+    await userEvent.setup().click(within(card).getByRole("button", { name: "转为一般性讨论" }));
+    await waitFor(() =>
+      expect(mock.to("POST", `/api/v1/study/runs/${RUN_ID}/general-discussion`)).toBeDefined(),
+    );
+  });
+
+  it("refusal card change book navigates to library", async () => {
+    const routes = refusalRoutes([
+      { method: "GET", path: "/api/v1/works", handler: { items: [], total: 0 } },
+      { method: "GET", path: "/api/v1/authors", handler: { items: [], total: 0 } },
+      { method: "GET", path: "/api/v1/documents", handler: { items: [], total: 0 } },
+      { method: "GET", path: "/api/v1/imports", handler: { items: [], total: 0 } },
+    ]);
+    installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    await waitFor(() => expect(sources.length).toBe(1));
+    await act(async () => {
+      sources[0].emit(envelope(0, "run.started", { status: "running" }));
+      sources[0].emit(
+        envelope(1, "run.completed", {
+          status: "completed",
+          answer_status: "insufficient_evidence",
+          validated: true,
+        }),
+      );
+    });
+    const card = await screen.findByRole("region", { name: "拒答卡" });
+    await userEvent.setup().click(within(card).getByRole("button", { name: "更换书籍" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "拒答卡" })).toBeNull());
+  });
+
+  it("renders general discussion message with disclaimer and distinct style", async () => {
+    const routes = replaceRoute(baseRoutes(), {
+      method: "GET",
+      path: `/api/v1/study/sessions/${SESSION_ID}/messages`,
+      handler: {
+        session_id: SESSION_ID,
+        total: 2,
+        items: [
+          {
+            id: "m1",
+            session_id: SESSION_ID,
+            run_id: "run_disc",
+            ordinal: 1,
+            role: "user",
+            content: { text: "转为一般性讨论", discussion_mode: true },
+            anchor: null,
+            citations: null,
+            origin: "user",
+            created_at: null,
+          },
+          {
+            id: "m2",
+            session_id: SESSION_ID,
+            run_id: "run_disc",
+            ordinal: 2,
+            role: "assistant",
+            content: {
+              text: "这是一般性讨论正文",
+              validated: true,
+              draft: false,
+              answer_status: "insufficient_evidence",
+              answer_blocks: [],
+              discussion_mode: true,
+              disclaimer: "该段为一般性讨论，无当前书库原文依据。",
+            },
+            anchor: null,
+            citations: [],
+            origin: "assistant",
+            created_at: null,
+          },
+        ],
+      },
+    });
+    installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    expect(await screen.findByText("这是一般性讨论正文")).toBeTruthy();
+    expect(screen.getByText("AI 一般性讨论")).toBeTruthy();
+    expect(screen.getByText("无原文依据")).toBeTruthy();
+    expect(screen.getByText("该段为一般性讨论，无当前书库原文依据。")).toBeTruthy();
+  });
+});

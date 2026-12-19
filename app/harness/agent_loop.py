@@ -100,13 +100,27 @@ def _prompt_for_mode(mode: StudyMode, kind: str) -> str:
 def _context_block(request: AgentLoopRequest) -> str:
     """给模型的最小确定性上下文；不发送笔记、文件名或路径（spec 16.5）。"""
     if request.anchor is None:
-        return "范围：书库（会话模式，无当前段落）。"
-    return (
-        f"当前文档：{request.anchor.document_id}\n"
-        f"当前章节：{request.anchor.section_id}\n"
-        f"当前段落：{request.anchor.block_id}\n"
-        f"检索范围 document_ids：{request.scope.document_ids or [request.anchor.document_id]}"
-    )
+        base = "范围：书库（会话模式，无当前段落）。"
+    else:
+        base = (
+            f"当前文档：{request.anchor.document_id}\n"
+            f"当前章节：{request.anchor.section_id}\n"
+            f"当前段落：{request.anchor.block_id}\n"
+            f"检索范围 document_ids：{request.scope.document_ids or [request.anchor.document_id]}"
+        )
+    if request.discussion_mode:
+        # v1.12（M13b）：用户显式选择一般性讨论；模型不得自行切换到该模式。
+        base += (
+            "\n模式要求：用户显式选择了一般性讨论。最终 StudyAnswer 必须设置 "
+            "discussion_mode=true 且 general_discussion 提供 text 与 disclaimer；"
+            "claims 必须为空，不得引用任何 span，也不能包含 textual_fact。"
+        )
+    if request.expand_retrieval:
+        base += (
+            "\n用户选择扩大检索：请换用更宽泛或不同的检索词/策略（例如尝试尚未试过的 "
+            "search_semantic），不要重复同一查询；仍须以工具返回的证据为准。"
+        )
+    return base
 
 
 def _history_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:

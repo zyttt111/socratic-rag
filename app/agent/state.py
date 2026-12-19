@@ -35,6 +35,8 @@ class StudyState(TypedDict, total=False):
     agent_draft: dict[str, Any] | None
     answer: dict[str, Any] | None
     discussion_mode: bool
+    discussion_requested: bool
+    expand_retrieval: bool
     validation_errors: list[str]
     retry_count: int
     memory_proposal_ids: list[str]

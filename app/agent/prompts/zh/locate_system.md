@@ -27,4 +27,7 @@
   "general_discussion": null, "discussion_mode": false, "unresolved_issues": []}`；
 - `evidence_span_ids` 只能填本次 Run 中 read_span 实际返回的 `span_id`；
 - `textual_fact` 必须引用原文 Span；`ai_interpretation` 只能引用证据解释，不得标成 `textual_fact`；
-- 无证据时 `status` 用 `insufficient_evidence`，`claims` 可以为空。
+- 无证据时 `status` 用 `insufficient_evidence`，`claims` 可以为空；
+- 一般性讨论只能由用户显式选择：仅当上下文明确要求一般性讨论时，才设置
+  `discussion_mode=true` 并填写 `general_discussion`（含 disclaimer），此时 `claims` 为空、
+  不得引用任何 span，不得包含 `textual_fact`。

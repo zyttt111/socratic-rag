@@ -736,7 +736,8 @@ def test_trace_merges_graph_trace_jsonl(api: TestClient):  # noqa: ANN001
     assert all(e["event_type"] != "graph.node.start" for e in trace["events"])
 
 
-def test_general_discussion_is_placeholder_422(api: TestClient):  # noqa: ANN001
+def test_general_discussion_endpoint_requires_refusal_run(api: TestClient):  # noqa: ANN001
+    """M13b（v1.12）：一般性讨论仅对无证据拒答的已完成 Run 可用；其它 Run 422。"""
     document_id = _import_ready(api, ENGLISH)["document_id"]
     anchor = _anchor_for(document_id)
     session = _create_session(api, document_id, anchor)
@@ -752,9 +753,10 @@ def test_general_discussion_is_placeholder_422(api: TestClient):  # noqa: ANN001
     )
     created = _start_run(api, session["id"], anchor)
     _wait_terminal(api, created["run_id"])
+    # 纯文本 draft 未通过校验 → final_payload=null，不是拒答终态
     resp = api.post(f"/api/v1/study/runs/{created['run_id']}/general-discussion")
     assert resp.status_code == 422
-    assert resp.json()["error"]["details"]["reason"] == "not_available"
+    assert resp.json()["error"]["details"]["reason"] == "discussion_not_applicable"
 
 
 # ---------------------------------------------------------------------------

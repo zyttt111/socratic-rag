@@ -28,6 +28,7 @@
 **v1.10 变更（2026-12-18，M12 设计冻结补遗）**：明确记忆提案最小契约与 `load_learner_context` 的 M12 范围（仅返回已批准记忆的最小字段、未批准不召回）、`evidence_gate` 的 `compare` 覆盖判定、`refine_retrieval` 一次上限，以及前端 `awaiting_confirmation` 澄清卡／确认卡的交互契约（15.6.1）。
 
 **v1.11 变更（2026-12-18，M13a 确定性回答校验）**：落定 `StudyAnswer` 校验规则、`answer_blocks` 与 `final_payload.citations` 形状、直接 Loop 路径的校验接入与失败语义——`validate_answer` 返回结构化 `ValidationError`（`fixable` 区分可修复/不可修复，对应 11.4）；未知 Span（库中不存在）与哈希错误不可修复，库内存在但不在本 Run 白名单的 Span 可修复；`final_payload.citations` 由 CitationRenderer 输出 12.2 形状 `Citation`（`study_messages.citations_json` 仍为 `EvidenceItem`）；`answer_blocks` 为带 `claim_id`/`citation_ids` 的 Claim 列表；直接 Loop 路径在 `draft` 终态尝试解析并校验最终消息，通过则写 `final_payload`、写 `validated:true` 消息并发 `answer.ready`，失败则保留未校验 draft 并发 `answer.validation_failed`；`locate` system prompt 要求最终消息为 StudyAnswer JSON。详见 11.10、12.1、8.7 与附录 A.14（D74–D79）。
+**v1.12 变更（2026-12-19，M13b 引文支持度与拒答闭环）**：落定 Claim→Span 支持度徽章、拒答卡与一般性讨论入口——`answer_blocks[].support` 由确定性规则计算（`direct_text`／`commentary`／`anchored_interpretation`／`interpretation`／`synthesis`／`open_question`／`no_text_basis`），judge 抽样为可选审计（`SUPPORT_JUDGE_ENABLED`，默认 `false`）；`POST /study/runs/{id}/general-discussion` 对 `insufficient_evidence`／`needs_user_input` 的已完成 Run 在同一会话创建新 Run（`client_context.discussion_mode=true`），`discussion_mode=true` 时 `citations=[]` 且消息保留免责声明；拒答卡提供「扩大检索」（新 Run 带 `client_context.expand_retrieval=true`）、「更换书籍」（前端跳转书库）、「转为一般性讨论」三个显式动作；校验通过的回答消息 `content_json` 增加 `answer_blocks`（含 `support`／`evidence_span_ids`）与一般性讨论字段；两条执行路径都支持显式讨论请求。详见 8.6、8.7、12.1、14.5、15.7 与附录 A.15（D80–D85）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -1206,6 +1207,15 @@ v1.1 跨作者补充规则：
 - 用户可以基于一般性讨论继续追问，但追问不能把“无依据”内容升级为 `textual_fact`。
 - 服务端事件与最终 Payload 必须保留 `discussion_mode=true` 标记，导出与 UI 不能隐藏。
 
+**显式入口（v1.12，M13b）**：`POST /api/v1/study/runs/{id}/general-discussion` 仅对已完成且
+`final_payload.status` 为 `insufficient_evidence` 或 `needs_user_input` 的 Run 可用（其它状态
+返回 422 `INVALID_ARGUMENTS`，`details.reason="discussion_not_applicable"`）；未配置模型返回
+409 `PROVIDER_UNAVAILABLE`。接口在**同一会话创建新 Run**（不改写原 Run），复制原 `query`／
+`mode`／`anchor`／`scope`，写入 `client_context.discussion_mode=true` 与
+`client_context.discussion_source_run_id`，返回 202 `StudyRunCreated`。原 Run 若尚无证据也允许
+（一般性讨论不要求先收集证据）；新 Run 的 `final_payload.discussion_mode=true`、
+`citations=[]`、消息 `content_json` 含 `discussion_mode=true` 与 `disclaimer`。
+
 ### 8.7 学习会话、Run 与事件（M9，v1.5）
 
 会话与 Run 只是**执行容器**，不承载检索或证据逻辑；业务校验仍在 M8 服务。
@@ -1233,9 +1243,12 @@ v1.1 跨作者补充规则：
 **消息内容（M11，v1.8）**：
 
 - 用户消息：`role=user`，`origin=user`，`content_json={"text": query}`，`anchor_json` 为本次 Anchor；
-- 校验通过的回答（M13a，v1.11）：`role=assistant`，`origin=assistant`，
+- 校验通过的回答（M13a，v1.11；M13b 扩展，v1.12）：`role=assistant`，`origin=assistant`，
   `content_json={"text": <answer_blocks 文本拼接>, "validated": true, "draft": false,
-  "answer_status": ..., "evidence_span_ids": [...], "claim_count": n}`，
+  "answer_status": ..., "evidence_span_ids": [...], "claim_count": n,
+  "answer_blocks": [12.1 的 answer_blocks（含 support）],
+  "discussion_mode": false, "disclaimer": null}`（一般性讨论时 `discussion_mode=true`，
+  `disclaimer` 为免责声明文本，`citations_json=[]`），
   `citations_json` 为被引用 Span 的 `EvidenceItem` 列表；`study_runs.final_payload` 写入 12.1 形状；
 - `draft` 回答（未通过校验或非结构化文本）：`role=assistant`，`origin=assistant`，
   `content_json={"text": message.content, "validated": false, "draft": true, "evidence_span_ids": [...]}`，
@@ -2256,10 +2269,27 @@ M12 图路径在 `validate_answer` 失败且全部 `fixable=true` 且 `retry_cou
 - `answer_blocks`：每个 Claim 一条对象
   `{"claim_id": "claim_1", "text": "...", "claim_type": "textual_fact",
   "frame": "per_author", "author_key": "plato", "evidence_span_ids": ["span_x"],
-  "citation_ids": ["cit_x"]}`；`claim_id` 按顺序确定性派生（`claim_1`、`claim_2`…），
-  `citation_ids` 是该 Claim 引用 Span 对应的 Citation ID 列表（按 `evidence_span_ids` 顺序）。
+  "citation_ids": ["cit_x"], "support": "direct_text"}`；`claim_id` 按顺序确定性派生
+  （`claim_1`、`claim_2`…），`citation_ids` 是该 Claim 引用 Span 对应的 Citation ID 列表
+  （按 `evidence_span_ids` 顺序）；`support` 是 v1.12 确定性支持度（见下表），不调用模型。
 - `citations`：12.2 的 `Citation` 列表，只包含被至少一条 Claim 引用的 Span（去重，按首次出现
   顺序）；`discussion_mode=true` 时为空。
+**支持度 `support`（v1.12，M13b 冻结）**：纯确定性规则，只依赖 Claim 类型与所引用 Span 的
+`source_role`，不调用模型；`discussion_mode=true` 时所有 Claim 记为 `no_text_basis`。
+
+| `support` | 判定 |
+|---|---|
+| `direct_text` | `claim_type=textual_fact` 且引用至少一条 `primary_text` Span |
+| `commentary` | `claim_type=commentator_view` 且引用 `translator_note`／`secondary_interpretation` Span |
+| `anchored_interpretation` | `claim_type=ai_interpretation` 且引用至少一条有效 Span |
+| `interpretation` | 其它 `ai_interpretation`／`textual_fact` 未引用可支撑 Span 的 Claim（校验通过时的保守标记） |
+| `synthesis` | `frame=comparison` 或 `frame=synthesis` 且引用有效 Span |
+| `open_question` | `claim_type=open_question` |
+| `no_text_basis` | `discussion_mode=true`（一般性讨论） |
+
+- `final_payload.support_audit`：可选字段，仅当 `SUPPORT_JUDGE_ENABLED=true` 时写入
+  judge 抽样结果 `[{"claim_id": "...", "verdict": "supported|partial|unsupported", "reason": "..."}]`；
+  默认关闭，离线用 `FakeModelGateway` 测试；judge 结果只作审计，不改写 `support` 或 `citations`。
 - `teaching`：`locate` 下为 `null`（M14 填充）；`warnings` 为字符串列表（含缺失作者声明、
   一般性讨论免责声明等）；`memory_proposals` 为提案摘要列表（M12/M15 写入；M13a 恒为 `[]`）。
 - `status` 取 `answered`／`insufficient_evidence`；`needs_user_input` 由 M11 的
@@ -2794,8 +2824,15 @@ M12（v1.9）替换上述占位：`ask_user` 中断用 `decision=select` + `sele
 `memory.proposed` 的 payload 形状见 11.9。前端在 `awaiting_confirmation` 时展示澄清卡／
 确认卡，恢复后按既有 `run.resumed` 事件刷新。
 
-`POST /study/runs/{id}/general-discussion` 在 M13b/M14 接入前返回 422 `INVALID_ARGUMENTS`
-（`details.reason="not_available"`）。
+`POST /study/runs/{id}/general-discussion`（v1.12，M13b 接入）：Run 不存在 404 `RUN_NOT_FOUND`；
+仅对已完成且 `final_payload.status` 为 `insufficient_evidence` 或 `needs_user_input` 的 Run 可用，
+其它返回 422 `INVALID_ARGUMENTS`（`details.reason="discussion_not_applicable"`）；未配置模型 409
+`PROVIDER_UNAVAILABLE`；同一会话创建新 Run（复制 `query`／`mode`／`anchor`／`scope`，
+`client_context.discussion_mode=true`），返回 202 `StudyRunCreated`，原 Run 不被改写。
+
+`POST /study/runs` 的 `client_context` 接受可选布尔标记：`discussion_mode`（仅由
+general-discussion 端点或用户显式请求设置）、`expand_retrieval`（拒答卡「扩大检索」：
+该 Run 的模型上下文追加扩大检索提示，不改变工具权限与证据规则）。
 
 SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；事件 `id` 字段取 `sequence`，浏览器 `EventSource` 自动携带 `Last-Event-ID`；也接受查询参数 `after_sequence`（两者同时出现时 `Last-Event-ID` 优先）。Run 已终态且无遗漏时，客户端可直接取 `GET /study/runs/{id}` 的 `final_payload`。
 
@@ -3038,6 +3075,20 @@ Run 状态为 `awaiting_confirmation` 时，前端读取 `StudyRunView.interrupt
 - 证据与哪条 Claim 关联。
 
 无充分证据时显示“未在当前书库中找到足够依据”，并提供“扩大检索”“更换书籍”“转为一般性讨论（明确无原文依据）”三个显式选择。默认不能自动转入无依据回答。一般性讨论不得复用原文引文卡片样式。
+
+**Claim 关联与支持度徽章（v1.12，M13b）**：
+
+- 校验通过的回答按 `content.answer_blocks` 逐条渲染 Claim；每条 Claim 显示 `support` 徽章
+  （中文标签由前端映射：`direct_text` 原文直证、`commentary` 注释依据、
+  `anchored_interpretation` 有证据的 AI 解释、`interpretation` AI 解释、`synthesis` AI 综合、
+  `open_question` 待定问题、`no_text_basis` 无原文依据），并列出该 Claim 的
+  `evidence_span_ids` 对应的证据卡片（按 `span_id` 从 `message.citations` 关联）；未被任何
+  Claim 引用的证据不显示在 Claim 下。
+- 拒答卡在 `answer_status=insufficient_evidence` 或 `needs_user_input(NO_EVIDENCE)` 时显示：
+  「扩大检索」在同一会话创建新 Run（`client_context.expand_retrieval=true`）；
+  「更换书籍」跳转 `/library`；「转为一般性讨论」调用
+  `POST /study/runs/{id}/general-discussion` 并订阅新 Run 的事件流。
+- 一般性讨论消息带独立样式与免责声明，不渲染原文引文卡片样式。
 
 ### 15.8 导入 UI
 
@@ -4239,3 +4290,14 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D77 | `citation_id = "cit_" + short_digest(span_id)`；`exact_text` 只由 `slice_span` 现切并 `verify_span` 校验；`edition_label` 由可得版本字段拼接、缺失为空串；页码字段只取 `source_locator`，不推断 | CLAUDE.md 第 1 条；跨 Run 稳定的引文 ID；不虚构页码（12.2） |
 | D78 | `locate` system prompt 增加最终输出必须是 `StudyAnswer` JSON 的规则；`StudyAnswer` 模型补 `general_discussion` 与 `discussion_mode` 的校验约束（非显式请求不得出现） | 结构化输出由模型生成、由后端确定性校验；prompt 只约束格式，不作为安全边界 |
 | D79 | `final_payload.citations` 只包含被至少一条 Claim 引用的 Span；`answer_blocks` 与 `citations` 分离，模型字符串永不进入 Citation | 避免把模型文本当原文；未引用证据不进入引文区 |
+
+### A.15 v1.12 M13b 引文支持度与拒答闭环决策（2026-12-19）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D80 | `answer_blocks[].support` 由确定性规则按 `claim_type`／`frame`／所引用 Span 的 `source_role` 计算，不调用模型；规则表见 12.1 | 支持度徽章必须离线可复现，不能被模型自我声明 |
+| D81 | judge 抽样是可选审计（`SUPPORT_JUDGE_ENABLED` 默认 `false`），结果写入 `final_payload.support_audit`，不改写 `support` 与 `citations` | 符合 spec 17.6「不能仅用 LLM-as-Judge 自我证明」；默认产品链路保持确定性 |
+| D82 | `general-discussion` 端点在原 Run 已完成且 `status` 为 `insufficient_evidence`／`needs_user_input` 时，在同一会话创建新 Run（`client_context.discussion_mode=true`），原 Run 不可变 | `study_runs.request_json` 创建后禁止改写（8.7）；新 Run 复用状态机、SSE 与消息恢复 |
+| D83 | 两条执行路径都读取 `client_context.discussion_mode`：直接 Loop 在用户上下文追加讨论指令；图路径 `evidence_gate` 对显式讨论请求直接进入 `draft_structured_answer`，跳过 refine | 一般性讨论不要求先检索到证据；显式请求标记只来自后端 `client_context`，不由模型自行切换 |
+| D84 | 校验通过的回答消息 `content_json` 增加 `answer_blocks`（含 `support`）与 `discussion_mode`／`disclaimer` 字段；`citations_json` 仍是 `EvidenceItem` 列表 | 刷新后前端无需额外请求 Run 即可恢复 Claim→证据关联与一般性讨论标记（15.7） |
+| D85 | 拒答卡三个动作：扩大检索建新 Run（`client_context.expand_retrieval=true`）、更换书籍跳转 `/library`、转为一般性讨论调用专用端点；不在原 Run 上做隐式状态变更 | 所有显式选择都可审计、可重放；不破坏已在进行的 Run |
