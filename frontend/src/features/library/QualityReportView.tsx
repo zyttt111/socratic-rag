@@ -84,6 +84,22 @@ export function QualityReportView({ documentId }: { documentId: string }) {
               .join("、")}`
           : ""}
       </p>
+      {detail.data.conversion_chain ? (
+        <div className="report-group" data-testid="conversion-chain">
+          <h4>格式转换</h4>
+          <ul>
+            <li>
+              {detail.data.conversion_chain.chain.map((step) => `${step.from} → ${step.to}`).join("、")}
+              {detail.data.conversion_chain.converter_version
+                ? `（${detail.data.conversion_chain.converter} ${detail.data.conversion_chain.converter_version}）`
+                : `（${detail.data.conversion_chain.converter}）`}
+            </li>
+            {detail.data.conversion_chain.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

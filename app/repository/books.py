@@ -194,10 +194,16 @@ def persist_parsed_book(
     *,
     source_path: str,
     file_format: str = "epub",
+    file_hash: str | None = None,
+    conversion_chain: dict | None = None,
 ) -> Document:
     """把 ParsedBook 写入 Canonical Store；一个事务，失败由调用方回滚。
 
     若 `documents` 行已存在（失败重试），沿用同一 `document_id` 并重建子行。
+
+    `file_hash` 用于 MOBI（M16，附录 A.18 D102）：Document 身份始终是**源文件**的
+    SHA-256，而 `parsed` 来自转换后的 EPUB，`parsed.file_hash` 是转换产物哈希。
+    不传时沿用 `parsed.file_hash`（EPUB 路径）。
     """
     if parsed.author is not None:
         author_id = _upsert_author(
@@ -220,11 +226,11 @@ def persist_parsed_book(
         document = Document(id=parsed.document_id)
         session.add(document)
     document.edition_id = edition.id
-    document.file_hash = parsed.file_hash
+    document.file_hash = file_hash or parsed.file_hash
     document.file_format = file_format
     document.source_path = source_path
     document.parser_version = parsed.parser_version
-    document.conversion_chain = None
+    document.conversion_chain = conversion_chain
     document.quality_report = _quality_payload(parsed)
     document.toc_json = _toc_payload(parsed)
     document.status = DocumentStatus.READY.value

@@ -39,19 +39,27 @@ def _safe_member_path(href: str) -> bool:
 
 
 def store_cover(
-    settings: Settings, document: Document, cover_href: str | None, source_path: str
+    settings: Settings,
+    document: Document,
+    cover_href: str | None,
+    source_path: str,
+    *,
+    archive_path: Path | None = None,
 ) -> None:
     """导入成功后调用：把封面字节写到 `covers/<file_hash>.<ext>`。
 
     无封面、格式不在白名单、条目缺失或解析失败都只是跳过并记日志；
     封面缺失绝不能导致导入失败（spec 7.2）。
+
+    `archive_path` 是包含该封面的 EPUB 文件绝对路径（MOBI 时为转换产物
+    `converted/<file_hash>.epub`）；不传时按 `originals/<source_path>` 打开。
     """
     if not cover_href:
         return
     if not _safe_member_path(cover_href):
         logger.warning("unsafe cover href skipped", extra={"document_id": document.id})
         return
-    source = settings.originals_dir / source_path
+    source = archive_path if archive_path is not None else settings.originals_dir / source_path
     target_dir = _covers_dir(settings)
     target_dir.mkdir(parents=True, exist_ok=True)
     try:

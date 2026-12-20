@@ -30,6 +30,13 @@ from app.domain.enums import (
 from app.importers.base import BookImportError, document_id_from_hash
 from app.importers.epub import sniff_format
 from app.importers.epub_importer import EpubImporter
+from app.importers.mobi import (
+    MOBI_FORMATS,
+    SOURCE_EXT,
+    ConversionCancelledError,
+    MobiConverter,
+    assert_not_drm,
+)
 from app.repository import books as books_repo
 from app.repository.db import get_session_factory
 from app.services import covers
@@ -54,6 +61,7 @@ def _cancel_state_for(database_url: str) -> tuple[threading.Lock, set[str]]:
 _STAGE_PROGRESS = {
     ImportStage.UPLOADED: 0,
     ImportStage.DETECTING: 10,
+    ImportStage.CONVERTING: 20,
     ImportStage.PARSING: 30,
     ImportStage.INDEXING: 80,
     ImportStage.READY: 100,
@@ -139,6 +147,8 @@ class ImportService:
 
         digest = hashlib.sha256()
         total = 0
+        final_path: Path | None = None
+        created_new_original = False
         try:
             with open(tmp_path, "wb") as dst:
                 while chunk := stream.read(1024 * 1024):
@@ -153,18 +163,24 @@ class ImportService:
                     dst.write(chunk)
             file_hash = digest.hexdigest()
             fmt = sniff_format(tmp_path)
-            if fmt != "epub":
-                # spec 7.1.1：不是规范 EPUB 的文件当场拒绝，不创建 documents 行，
-                # 避免书库里留下无法重试的失败记录。
+            if fmt == "epub":
+                ext = ".epub"
+            elif fmt in MOBI_FORMATS:
+                # M16：DRM 确定性探测（只读文件头，不尝试解密）；命中直接拒绝，
+                # 不创建 documents 行、不留临时文件（spec 7.1.1）。
+                assert_not_drm(tmp_path)
+                ext = SOURCE_EXT
+            else:
+                # spec 7.1.1：既不是规范 EPUB 也不是可转换 MOBI 的文件当场拒绝。
                 raise BookImportError(
                     ImportErrorCode.UNSUPPORTED_FORMAT,
-                    f"不支持的格式：{fmt}（目前只导入 EPUB）。",
+                    f"不支持的格式：{fmt}（支持 EPUB 与通过 Calibre 转换的 MOBI）。",
                     {"format": fmt},
                 )
-            ext = ".epub"
             final_path = settings.originals_dir / f"{file_hash}{ext}"
             if not final_path.exists():
                 shutil.move(str(tmp_path), final_path)
+                created_new_original = True
             else:
                 tmp_path.unlink(missing_ok=True)
         except BaseException:
@@ -172,10 +188,30 @@ class ImportService:
             raise
 
         document_id = document_id_from_hash(file_hash)
-        return self._register_job(document_id, file_hash, final_path, tmp_path=tmp_path)
+        try:
+            return self._register_job(
+                document_id,
+                file_hash,
+                final_path,
+                tmp_path=tmp_path,
+                file_format=fmt,
+            )
+        except BookImportError:
+            # 前置校验失败（如 CONVERTER_UNAVAILABLE）：不留临时文件；
+            # 本次新移动的原文件也清理（已有同名内容寻址文件不删）。
+            tmp_path.unlink(missing_ok=True)
+            if created_new_original:
+                final_path.unlink(missing_ok=True)
+            raise
 
     def _register_job(
-        self, document_id: str, file_hash: str, final_path: Path, *, tmp_path: Path
+        self,
+        document_id: str,
+        file_hash: str,
+        final_path: Path,
+        *,
+        tmp_path: Path,
+        file_format: str = "epub",
     ) -> UploadResult:
         from app.repository.models import Document
 
@@ -204,18 +240,23 @@ class ImportService:
                         enqueued=False,
                     )
 
+                if file_format in MOBI_FORMATS:
+                    # 只有需要新转换时才要求转换器可用；重复上传不要求 Calibre（D103）。
+                    MobiConverter(self._settings).require_path()
+
                 if document is None:
                     document = Document(
                         id=document_id,
                         edition_id=None,  # 解析成功后在 persist 事务里回填
                         file_hash=file_hash,
-                        file_format="epub",
+                        file_format=file_format,
                         source_path=relative_path,
                         status=DocumentStatus.UPLOADED.value,
                     )
                     session.add(document)
                 else:
                     document.source_path = relative_path
+                    document.file_format = file_format
                     document.status = DocumentStatus.UPLOADED.value
                 session.flush()
 
@@ -429,15 +470,12 @@ class ImportService:
             return False
 
         try:
-            for stage, document_status in (
-                (ImportStage.DETECTING, DocumentStatus.DETECTING.value),
-                (ImportStage.PARSING, DocumentStatus.PARSING.value),
-            ):
-                outcome = advance(stage, document_status)
-                if outcome is None:
-                    return self._cancel_job(job_id)
-                if outcome is False:
-                    return
+            archive_path: Path | None = None
+            outcome = advance(ImportStage.DETECTING, DocumentStatus.DETECTING.value)
+            if outcome is None:
+                return self._cancel_job(job_id)
+            if outcome is False:
+                return
 
             with get_session_factory()() as session:
                 job = session.get(ImportJob, job_id)
@@ -449,10 +487,42 @@ class ImportService:
                         ImportErrorCode.INTERNAL_ERROR, "导入任务缺少 Document 行。"
                     )
                 source_path = document.source_path
+                file_format = document.file_format
+                file_hash = document.file_hash
                 absolute = self._settings.originals_dir / source_path
-                parsed = EpubImporter(self._settings).parse(
-                    absolute, document_id=document.id
-                )
+
+            # M16：MOBI 先经过 converting 阶段（Calibre 转换），转换产物是派生数据；
+            # 后续解析仍复用 EpubImporter，不写第二套正文解析（spec 7.5）。
+            conversion_chain: dict | None = None
+            if file_format in MOBI_FORMATS:
+                outcome = advance(ImportStage.CONVERTING, DocumentStatus.CONVERTING.value)
+                if outcome is None:
+                    return self._cancel_job(job_id)
+                if outcome is False:
+                    return
+                try:
+                    conversion = MobiConverter(self._settings).convert(
+                        absolute,
+                        file_hash,
+                        is_cancelled=lambda: self._cancel_pending(job_id),
+                    )
+                except ConversionCancelledError:
+                    return self._cancel_job(job_id)
+                conversion_chain = conversion.chain_payload()
+                archive_path = conversion.epub_path
+            parse_path = archive_path if archive_path is not None else absolute
+
+            outcome = advance(ImportStage.PARSING, DocumentStatus.PARSING.value)
+            if outcome is None:
+                return self._cancel_job(job_id)
+            if outcome is False:
+                return
+
+            with get_session_factory()() as session:
+                job = session.get(ImportJob, job_id)
+                if job is None:
+                    return
+                parsed = EpubImporter(self._settings).parse(parse_path, document_id=job.document_id)
 
             if self._cancel_pending(job_id):
                 return self._cancel_job(job_id)
@@ -466,12 +536,24 @@ class ImportService:
             # 索引阶段在 M6/M7 落地前是空操作；正文可用性不依赖索引。
             with get_session_factory()() as session:
                 persist_started = time.monotonic()
-                document = books_repo.persist_parsed_book(session, parsed, source_path=source_path)
+                document = books_repo.persist_parsed_book(
+                    session,
+                    parsed,
+                    source_path=source_path,
+                    file_format=file_format,
+                    file_hash=file_hash,
+                    conversion_chain=conversion_chain,
+                )
                 session.commit()
                 self._report_persist_ms = int((time.monotonic() - persist_started) * 1000)
                 # 封面是派生数据：写入失败只记日志，不改变导入结果（spec 7.2）。
+                # MOBI 的封面从转换后的 EPUB 读取（archive_path）。
                 covers.store_cover(
-                    self._settings, document, parsed.cover_href, source_path
+                    self._settings,
+                    document,
+                    parsed.cover_href,
+                    source_path,
+                    archive_path=archive_path,
                 )
 
             if self._cancel_pending(job_id):
@@ -481,10 +563,23 @@ class ImportService:
             if outcome is None:
                 return self._cancel_job(job_id)
         except BookImportError as exc:
-            self._fail_job(job_id, exc.code, f"{exc.message} {exc.details}")
+            # 转换产物是派生数据：解析/落库失败时清理，失败重试会重新转换。
+            if archive_path is not None:
+                archive_path.unlink(missing_ok=True)
+            if self._cancel_pending(job_id):
+                self._cancel_job(job_id)
+            else:
+                self._fail_job(job_id, exc.code, f"{exc.message} {exc.details}")
+            return
         except Exception as exc:  # noqa: BLE001 - 兜底：失败可诊断，堆栈只进本地日志
+            if archive_path is not None:
+                archive_path.unlink(missing_ok=True)
             logger.exception("import worker failed", extra={"job_id": job_id})
-            self._fail_job(job_id, ImportErrorCode.INTERNAL_ERROR.value, repr(exc))
+            if self._cancel_pending(job_id):
+                self._cancel_job(job_id)
+            else:
+                self._fail_job(job_id, ImportErrorCode.INTERNAL_ERROR.value, repr(exc))
+            return
 
     def _job_status(self, job) -> dict:  # noqa: ANN001
         return {
@@ -528,7 +623,7 @@ def reset_import_service() -> None:
 
 
 def delete_source_file(settings: Settings, source_path: str) -> tuple[bool, str | None]:
-    """删除原文件；校验路径仍在 originals 目录内（防任意文件删除）。"""
+    """删除 originals 内的源文件；校验路径仍在 originals 目录内（防任意文件删除）。"""
     try:
         absolute = (settings.originals_dir / source_path).resolve()
     except OSError as exc:
@@ -542,4 +637,17 @@ def delete_source_file(settings: Settings, source_path: str) -> tuple[bool, str 
         absolute.unlink()
     except OSError as exc:
         return False, f"删除源文件失败：{exc}"
+    return True, None
+
+
+def delete_converted_file(settings: Settings, file_hash: str) -> tuple[bool, str | None]:
+    """删除派生转换产物 `converted/<file_hash>.epub`（M16）；不存在视为成功。
+
+    与封面、索引一样属于派生数据：清理失败返回原因，由调用方记 partial/warnings，
+    不阻断删除流程。
+    """
+    try:
+        (settings.converted_dir / f"{file_hash}.epub").unlink(missing_ok=True)
+    except OSError as exc:
+        return False, f"删除转换产物失败：{exc}"
     return True, None

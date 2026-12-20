@@ -33,6 +33,7 @@ class Settings(BaseSettings):
 
     # 书库导入
     calibre_converter_path: str = ""
+    conversion_timeout_seconds: float = Field(default=120.0, gt=0)
     upload_max_bytes: int = 100 * 1024 * 1024
     epub_max_extracted_bytes: int = 512 * 1024 * 1024
     epub_max_entries: int = 4096

@@ -60,7 +60,9 @@ def sniff_format(path: Path) -> str:
 
     try:
         with open(path, "rb") as fh:
-            header = fh.read(64)
+            # MOBI/PalmDOC 的 type/creator 字段位于 Palm 数据库头偏移 60..68，
+            # 读取必须覆盖到第 68 字节（曾因只读 64 字节导致 MOBI 永远嗅探为 unknown）。
+            header = fh.read(128)
     except OSError:
         return "unknown"
 

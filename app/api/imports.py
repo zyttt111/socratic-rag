@@ -20,13 +20,15 @@ from app.services.errors import ServiceError
 router = APIRouter(prefix="/imports", tags=["imports"])
 
 
+_ERROR_STATUS = {
+    "UPLOAD_TOO_LARGE": 413,
+    "UNSUPPORTED_FORMAT": 415,
+    "CONVERTER_UNAVAILABLE": 409,
+}
+
+
 def _handle_import_error(exc: BookImportError) -> ServiceError:
-    if exc.code == "UPLOAD_TOO_LARGE":
-        status = 413
-    elif exc.code == "UNSUPPORTED_FORMAT":
-        status = 415
-    else:
-        status = 400
+    status = _ERROR_STATUS.get(exc.code, 400)
     return ServiceError(exc.code, exc.message, status, exc.details)
 
 

@@ -95,9 +95,17 @@ export interface QualityReport {
   warnings: string[];
 }
 
+/** M16：MOBI→EPUB 转换链（spec 7.5 / 附录 A.18 D104）；EPUB 文档为 null。 */
+export interface ConversionChain {
+  converter: string;
+  converter_version: string | null;
+  chain: { from: string; to: string }[];
+  warnings: string[];
+}
+
 export interface DocumentDetail extends DocumentSummary {
   file_hash: string;
-  conversion_chain: unknown;
+  conversion_chain: ConversionChain | null;
   quality_report: QualityReport;
   toc_source: string;
 }

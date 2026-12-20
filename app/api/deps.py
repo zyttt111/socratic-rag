@@ -222,11 +222,14 @@ def job_payload(session: Session, job: ImportJob) -> dict:
 
 _ERROR_MESSAGES = {
     "INVALID_EPUB": "EPUB 结构不完整，无法解析。",
-    "UNSUPPORTED_FORMAT": "暂不支持该文件格式，请上传 EPUB。",
+    "UNSUPPORTED_FORMAT": "暂不支持该文件格式，请上传 EPUB 或 MOBI。",
     "EMPTY_DOCUMENT": "书籍解析后没有任何正文段落。",
     "ZIP_PATH_TRAVERSAL": "文件包含不安全的路径，已拒绝。",
     "ZIP_LIMIT_EXCEEDED": "文件解压后超过安全上限。",
     "DUPLICATE_DOCUMENT": "该文件已在书库中。",
+    "CONVERTER_UNAVAILABLE": "MOBI 转换需要 Calibre：请安装并配置 CALIBRE_CONVERTER_PATH。",
+    "CONVERSION_FAILED": "MOBI 转换失败，请确认文件未损坏后重试。",
+    "DRM_PROTECTED": "该文件带 DRM 保护，已拒绝导入。",
     "UPLOAD_TOO_LARGE": "上传文件超过大小上限。",
     "IMPORT_INTERRUPTED": "服务重启导致导入中断，请重试。",
     "INTERNAL_ERROR": "导入失败，请查看本地日志后重试。",

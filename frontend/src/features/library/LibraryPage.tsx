@@ -2,7 +2,15 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { errorText } from "../../api/client";
-import { isTerminalJob, queryKeys, useDocuments, useHealth, useUploadImport, useWorks } from "../../api/queries";
+import {
+  isTerminalJob,
+  queryKeys,
+  useCapabilities,
+  useDocuments,
+  useHealth,
+  useUploadImport,
+  useWorks,
+} from "../../api/queries";
 import type { DocumentSummary } from "../../api/types";
 import { DeleteDialog } from "./DeleteDialog";
 import { ImportJobCard } from "./ImportJobCard";
@@ -23,6 +31,7 @@ const PENDING_STATUSES = new Set([
 
 export default function LibraryPage() {
   const health = useHealth();
+  const capabilities = useCapabilities();
   const worksQuery = useWorks();
   const documentsQuery = useDocuments();
   const upload = useUploadImport();
@@ -72,6 +81,16 @@ export default function LibraryPage() {
   const groups = groupShelfItems(worksQuery.data?.works ?? [], documentsById);
   const shelfSize = groups.reduce((total, group) => total + group.items.length, 0);
   const offline = health.isError;
+  // M16：MOBI 是否可上传由后端能力探测决定；未配置 Calibre 时仍允许上传 EPUB。
+  const mobiEnabled = capabilities.data?.mobi === true;
+  // 能力尚未返回时保持 EPUB 可用，避免首屏误禁用。
+  const uploadDisabled = upload.isPending || offline;
+  const capabilityHint =
+    capabilities.data && !capabilities.data.mobi
+      ? capabilities.data.calibre_path_configured
+        ? "MOBI 暂不可用：已配置的 Calibre 路径不可执行，请检查 CALIBRE_CONVERTER_PATH。"
+        : "MOBI 暂不可用：未配置 Calibre（CALIBRE_CONVERTER_PATH）。不影响 EPUB 导入与阅读。"
+      : null;
 
   return (
     <main className="library">
@@ -87,17 +106,17 @@ export default function LibraryPage() {
             <button
               type="button"
               className="button"
-              disabled={upload.isPending || offline}
+              disabled={uploadDisabled}
               onClick={() => fileInput.current?.click()}
             >
-              {upload.isPending ? "正在上传…" : "上传 EPUB"}
+              {upload.isPending ? "正在上传…" : mobiEnabled ? "上传 EPUB / MOBI" : "上传 EPUB"}
             </button>
             <input
               ref={fileInput}
               type="file"
-              accept=".epub,application/epub+zip"
+              accept={mobiEnabled ? ".epub,.mobi,.azw,.prc,application/epub+zip" : ".epub,application/epub+zip"}
               hidden
-              aria-label="选择 EPUB 文件"
+              aria-label={mobiEnabled ? "选择 EPUB 或 MOBI 文件" : "选择 EPUB 文件"}
               data-testid="file-input"
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -106,6 +125,12 @@ export default function LibraryPage() {
             />
           </div>
         </header>
+
+        {capabilityHint ? (
+          <p className="hint" data-testid="mobi-capability-hint">
+            {capabilityHint}
+          </p>
+        ) : null}
 
         {offline ? (
           <p className="banner banner-error" role="alert">

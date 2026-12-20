@@ -244,6 +244,7 @@ def delete_document(
 
     was_deleting = document.status == DocumentStatus.DELETING.value
     source_path = document.source_path
+    file_hash = document.file_hash
     result = books_repo.delete_document_rows(session, document_id)
     if result is None and not was_deleting:
         raise ServiceError("DOCUMENT_NOT_FOUND", "无法找到对应书籍。", 404)
@@ -259,6 +260,11 @@ def delete_document(
         if not ok:
             partial = True
             warnings.append(reason or "删除源文件失败。")
+    # M16：派生转换产物与源文件开关无关，始终清理（spec 7.7 第 5 步）。
+    converted_ok, converted_reason = import_service.delete_converted_file(settings, file_hash)
+    if not converted_ok:
+        partial = True
+        warnings.append(converted_reason or "删除转换产物失败。")
 
     return {
         "document_id": document_id,

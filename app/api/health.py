@@ -4,7 +4,6 @@
 """
 
 import sqlite3
-from pathlib import Path
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import text
@@ -39,9 +38,10 @@ def _migration_status() -> str:
 
 
 def _calibre_available() -> bool:
-    settings = get_settings()
-    path = settings.calibre_converter_path
-    return bool(path) and Path(path).exists()
+    """M16：路径存在且可执行才算可用（只配置路径不意味着能运行）。"""
+    from app.importers.mobi import calibre_available
+
+    return calibre_available(get_settings())
 
 
 def _model_configured() -> bool:

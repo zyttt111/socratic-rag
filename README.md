@@ -60,7 +60,7 @@
 | 结构化回答校验与引文渲染 | 可用 | `StudyAnswer` / `Claim` 白名单校验、CitationRenderer、支持度徽章 |
 | 教学模式（`locate` / `close_read` / `socratic` / `compare`） | 可用 | 四套 prompt、Socratic hint_level 0–4 与显式退出、Close Read 不续编、compare 分作者与缺失作者 |
 | 记忆与概念卡 | 可用 | 提案 → 批准/编辑后批准/拒绝/取消 → `active`；修订保留历史（`superseded`）、撤销不再召回；按 Work 过滤召回；笔记「提升为记忆」；概念卡 AI 摘要与用户复述分字段；导出带 `schema_version`；`get_learner_memory` / `propose_memory_write` 工具；`/memories`、`/concepts` 页面与阅读页记忆面板 |
-| MOBI 转换 | 计划（需 Calibre） | 目前仅做格式嗅探，不实现转换 |
+| MOBI 转换 | 可用（需配置 Calibre） | 非 DRM MOBI/PalmDOC 上传后经 Calibre 转换（参数数组、超时、取消、进程组终止）复用 EPUB Importer；`conversion_chain` 记录转换器版本；无 Calibre 返回 `CONVERTER_UNAVAILABLE`，DRM 明确拒绝；真实 Calibre 联调 `not_run` |
 | 评测黄金集 | 计划 | `evals/` 目录已预留 |
 
 > 未实际运行或未实现的能力不会在 README 或评估报告中被标为已完成。
@@ -129,6 +129,7 @@ npm run dev                     # http://localhost:5173，/api 代理到 8000
 
 - 未配置 `MODEL_*`：阅读、笔记、检索照常可用，仅 Agent 能力不可用；
 - 未配置 `EMBEDDING_*`：仅丧失语义召回，混合检索降级为精确检索；
+- 未配置 `CALIBRE_CONVERTER_PATH`（或路径不可执行）：书库仍可上传与阅读 EPUB，MOBI 上传返回 `CONVERTER_UNAVAILABLE`，`/api/v1/capabilities` 的 `mobi=false`；
 - `/api/v1/capabilities` 如实报告当前可用能力，不谎报。
 
 ## 配置
@@ -139,6 +140,8 @@ npm run dev                     # http://localhost:5173，/api 代理到 8000
 |---|---|---|
 | `APP_HOST` / `APP_PORT` | `127.0.0.1` / `8000` | 默认只监听本机 |
 | `APP_DATA_DIR` | `./data` | 书库、索引、日志与数据库目录（Git 忽略） |
+| `CALIBRE_CONVERTER_PATH` | 空 | `ebook-convert` 可执行文件路径；留空则禁用 MOBI 导入，不影响 EPUB |
+| `CONVERSION_TIMEOUT_SECONDS` | `120` | 单次 MOBI→EPUB 转换超时；超时终止进程组并报 `CONVERSION_FAILED` |
 | `MODEL_PROVIDER` | 空 | `openai`（OpenAI 兼容协议）或 `anthropic` |
 | `MODEL_NAME` / `MODEL_API_KEY` | 空 | 模型与密钥；密钥不回显、不进日志 |
 | `MODEL_BASE_URL` | 空 | 可指向自托管兼容端点 |
@@ -187,9 +190,9 @@ uv run python scripts/check.py --frontend # 仅 npm test + build
 单独运行：
 
 ```bash
-uv run pytest -q          # 288 passed（全部离线，不依赖真实模型）
+uv run pytest -q          # 444 passed（全部离线，不依赖真实模型）
 uv run ruff check .
-cd frontend && npm test   # 96 passed
+cd frontend && npm test   # 133 passed
 ```
 
 CI 位于 [.github/workflows/ci.yml](.github/workflows/ci.yml)，执行与本地相同的单命令。
@@ -241,9 +244,9 @@ evals/           评测用例与基线（预留）
 
 后续方向：
 
-1. 基于 Calibre 的 MOBI 导入（M16）；
-2. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）；
-3. 真实模型端点联调与浏览器人工验收。
+1. 黄金问题集与可复现的基线评测（未运行的结果一律标 `not_run`）；
+2. 真实 Calibre 转换与真实模型端点联调、浏览器人工验收；
+3. `PUT /api/v1/settings` 与 `/settings` 页面（当前 Calibre 路径经环境变量配置）。
 
 ## 参与贡献
 

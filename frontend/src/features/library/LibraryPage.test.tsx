@@ -16,6 +16,15 @@ const baseRoutes: Route[] = [
   { method: "GET", path: mockPaths.document("doc1"), handler: makeDocument() },
 ];
 
+const mobiReadyRoutes: Route[] = [
+  ...baseRoutes.filter((route) => route.path !== mockPaths.capabilities),
+  {
+    method: "GET",
+    path: mockPaths.capabilities,
+    handler: { llm: false, mobi: true, calibre_path_configured: true },
+  },
+];
+
 describe("LibraryPage 书架网格", () => {
   it("按作者分区，用封面卡片替代列表行", async () => {
     installApiMock(baseRoutes);
@@ -200,6 +209,98 @@ describe("LibraryPage 书架网格", () => {
     await waitFor(() => expect(mock.all("DELETE", mockPaths.document("doc1"))).toHaveLength(1));
     expect(mock.to("DELETE", mockPaths.document("doc1"))?.query.get("delete_source")).toBe("false");
     expect(await screen.findByText(/已删除。提示：索引清理尚未实现/)).toBeTruthy();
+  });
+
+  it("未配置 Calibre 时只显示 EPUB 上传并给出降级提示", async () => {
+    installApiMock([
+      ...baseRoutes.filter((route) => route.path !== mockPaths.capabilities),
+      {
+        method: "GET",
+        path: mockPaths.capabilities,
+        handler: { llm: false, mobi: false, calibre_path_configured: false },
+      },
+    ]);
+    renderWithProviders(<LibraryPage />, "/library");
+    const button = await screen.findByRole("button", { name: "上传 EPUB" });
+    expect(button).toBeTruthy();
+    expect((await screen.findByTestId("mobi-capability-hint")).textContent).toContain(
+      "未配置 Calibre",
+    );
+    const input = screen.getByTestId("file-input");
+    expect(input.getAttribute("accept")).not.toContain(".mobi");
+  });
+
+  it("已配置路径但不可执行时提示检查路径", async () => {
+    installApiMock([
+      ...baseRoutes.filter((route) => route.path !== mockPaths.capabilities),
+      {
+        method: "GET",
+        path: mockPaths.capabilities,
+        handler: { llm: false, mobi: false, calibre_path_configured: true },
+      },
+    ]);
+    renderWithProviders(<LibraryPage />, "/library");
+    expect((await screen.findByTestId("mobi-capability-hint")).textContent).toContain(
+      "不可执行",
+    );
+  });
+
+  it("Calibre 可用时接受 MOBI 上传", async () => {
+    installApiMock(mobiReadyRoutes);
+    renderWithProviders(<LibraryPage />, "/library");
+    const button = await screen.findByRole("button", { name: "上传 EPUB / MOBI" });
+    expect(button).toBeTruthy();
+    expect(screen.getByTestId("file-input").getAttribute("accept")).toContain(".mobi");
+    expect(screen.queryByTestId("mobi-capability-hint")).toBeNull();
+  });
+
+  it.each([
+    ["CONVERTER_UNAVAILABLE", /CALIBRE_CONVERTER_PATH/],
+    ["CONVERSION_FAILED", /Calibre 转换失败/],
+    ["DRM_PROTECTED", /DRM 保护/],
+  ])("转换类错误码 %s 给出可操作提示", async (errorCode, hint) => {
+    installApiMock([
+      ...mobiReadyRoutes,
+      {
+        method: "POST",
+        path: mockPaths.imports,
+        handler: { job_id: "j1", document_id: "doc2", status: "uploaded", duplicate: false, message: null },
+      },
+      {
+        method: "GET",
+        path: `${mockPaths.imports}/j1`,
+        handler: { ...jobBase, status: "failed", stage: "converting", error_code: errorCode, error_message: "导入失败。" },
+      },
+    ]);
+    renderWithProviders(<LibraryPage />, "/library");
+    const user = userEvent.setup();
+    // 等 capabilities 返回后再上传，否则 input 的 accept 仍只有 .epub（userEvent 会过滤）
+    await screen.findByRole("button", { name: "上传 EPUB / MOBI" });
+    await user.upload(screen.getByTestId("file-input"), new File(["mobi"], "book.mobi"));
+    expect(await screen.findByText(hint)).toBeTruthy();
+  });
+
+  it("解析报告展示 MOBI 转换链与转换器版本", async () => {
+    const detail = makeDocument({
+      file_format: "mobi",
+      conversion_chain: {
+        converter: "calibre",
+        converter_version: "ebook-convert (calibre 8.5.0)",
+        chain: [{ from: "mobi", to: "epub" }],
+        warnings: ["未能读取转换器版本（--version 失败）。"],
+      },
+    });
+    installApiMock([
+      ...baseRoutes.filter((route) => route.path !== mockPaths.document("doc1")),
+      { method: "GET", path: mockPaths.document("doc1"), handler: detail },
+    ]);
+    renderWithProviders(<LibraryPage />, "/library");
+    const group = await screen.findByRole("region", { name: "柏拉图 的作品" });
+    await userEvent.click(within(group).getByRole("button", { name: "理想国 的解析报告" }));
+    const chain = await screen.findByTestId("conversion-chain");
+    expect(chain.textContent).toContain("mobi → epub");
+    expect(chain.textContent).toContain("calibre 8.5.0");
+    expect(chain.textContent).toContain("未能读取转换器版本");
   });
 
   it("后端不可用时禁用上传并给出提示", async () => {

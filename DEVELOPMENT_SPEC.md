@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.13（2026-12-19）  
+> 文档状态：开发基线 v1.15（2026-12-20）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -32,6 +32,8 @@
 **v1.13 变更（2026-12-19，M14 教学模式与 compare 完整形态）**：放开 `close_read`／`socratic`／`compare` 三个模式（`POST /study/runs` 四模式全部可用）；新增四套 prompt（`locate`／`close_read`／`socratic`／`compare`）；新增 `app/services/teaching.py` 确定性规则与 `final_payload.teaching`（`socratic` 为 `hint_level`／`next_hint_level`／`socratic_exited`，`close_read` 为 `next_passage_available`，`compare` 为 `requested_authors`／`missing_authors`，`locate` 仍为 `null`）；Socratic `hint_level` 由服务端按会话历史 Run 推导（首次 0、每轮只升一级、显式说“直接解释”退出，不信任客户端字段）；新增校验码 `socratic_leak`、`continuation_not_available`、`synthesis_type_mismatch`；`answered_without_evidence` 对仅含 `open_question` 的回答（Socratic hint 0 诊断问题）豁免；Close Read 当前段之后没有后续原文时要求续编直接 `needs_user_input(NO_EVIDENCE)` 且不调用模型；`compare` 未点名作者返回 `CONTEXT_REQUIRED`（`details.available_authors`），缺失作者写入 `missing_authors`／`warnings`（`missing_author:<key>`）；图路径 `resolve_scope` 后可路由到 `ask_user` 选择作者（候选项新增 `author_key`／`author_name`），`apply_teaching_policy` 填充 `teaching`；前端会话面板新增模式切换与 Socratic 退出按钮，新增 `/study` 跨作者对比页。详见 11.5、11.10、12.1、12.3、14.5、15.3.1 与附录 A.16（D86–D92）。
 
 **v1.14 变更（2026-12-19，M15 记忆、概念卡与召回）**：落定记忆状态机与 14.7 API 形状——`memories`／`memory_proposals` 新增显式列 `scope_work_id`／`scope_document_id`／`source_note_id`／`source_proposal_id`（迁移 0008，回填 `payload_json.source_proposal_id`）；`evidence_json` 统一为 `[{"span_id": str, "status": "active" | "evidence_stale"}]`，删书时同时兼容历史字符串列表；各 `memory_type` 的 payload 形状冻结（`concept_card` 的 `ai_summary`／`learner_paraphrase`／`definition_span_ids`／`open_questions`／`aliases`／`original_terms`／`verification_status` 与 `concepts` 概念身份分层）；14.7 端点补齐请求/响应形状与错误码（`PROPOSAL_NOT_FOUND`／`MEMORY_NOT_FOUND`／`CONCEPT_NOT_FOUND` 仅作 API 错误码，不进 `TOOL_ERROR_CODES`）；`GET /api/v1/export` 返回带 `schema_version` 的分层 JSON（AI 摘要与用户复述分开，不导出原书与密钥）；`get_learner_memory`／`propose_memory_write` 注册为工具（后者 `permission=proposal`），`load_learner_context` 按 `scope_work_id` 过滤并注入模型上下文；笔记显式「提升为记忆」走 `POST /api/v1/memories`（`source_note_id`，直接 active）；M15 前端：阅读页右栏记忆 Tab 接入真实 API，新增 `/memories` 与 `/concepts` 页面。详见 6.3、10.8、10.9、13、14.7、15.1、15.3.2 与附录 A.17（D93–D101）。
+
+**v1.15 变更（2026-12-20，M16 MOBI 转换）**：落定 Calibre 转换契约——MOBI/PalmDOC 上传后 `documents.file_hash`／`document_id`／`edition_id` 始终由源文件 SHA-256 派生，转换产物 `converted/<file_hash>.epub` 是派生数据（删除文档时清理）；上传阶段做 DRM 探测（PalmDOC 头 encryption type ≠ 0 → 400 `DRM_PROTECTED`）与转换器检测（不可用 → 409 `CONVERTER_UNAVAILABLE`），均不创建 Document/Job；转换阶段 `detecting → converting → parsing`，参数数组调用子进程、`CONVERSION_TIMEOUT_SECONDS`（默认 120s）超时、取消时终止进程组，成功后复用 `EpubImporter`，不写第二套正文解析；`conversion_chain` 固定为 `{converter, converter_version, chain, warnings}`（EPUB 文档为 `null`），经 `GET /api/v1/documents/{id}` 返回；Calibre 路径本轮仍由 `CALIBRE_CONVERTER_PATH` 环境变量配置（`PUT /api/v1/settings` 与 `/settings` 页归 M21）。详见 7.1.1、7.5、14.2、18.1 与附录 A.18（D102–D107）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -653,7 +655,8 @@ uploaded
 一律置为 failed，`error_code=IMPORT_INTERRUPTED`，并由用户显式重试，不做断点续解析。
 ```
 
-新增 `import_jobs` 表：`id, document_id, status, stage, progress, error_code, error_detail, cancel_requested, duplicate, created_at, updated_at`。`error_detail` 仅本地保存，API 返回可理解的用户消息和可定位日志编号（`job_id` 即日志编号）。`progress` 只在真实阶段边界取值（0／10／30／80／100），不伪造解析百分比；`stage` 是前端展示进度的唯一来源。
+新阶段边界：`detecting`、`converting`、`parsing`。
+新增 `import_jobs` 表：`id, document_id, status, stage, progress, error_code, error_detail, cancel_requested, duplicate, created_at, updated_at`。`error_detail` 仅本地保存，API 返回可理解的用户消息和可定位日志编号（`job_id` 即日志编号）。`progress` 只在真实阶段边界取值（0／10／20／30／80／100：uploaded／detecting／converting／parsing／indexing／ready；M16 起 `converting` 为 20，EPUB 不经过该阶段），不伪造解析百分比；`stage` 是前端展示进度的唯一来源。
 
 **失败清理**：解析或落库失败时，事务回滚，Job 置 `failed`，对应 `documents` 行保留为 `status=failed`（承担 `file_hash` 去重身份，且 `import_jobs.document_id` 是级联外键），但不得残留 Sections／Blocks／BlockLinks／`toc_json`。重试创建**新** Job（旧 Job 保留审计），复用同一 Document 行。
 
@@ -662,7 +665,8 @@ uploaded
 ### 7.1.1 上传与文件存放（M3）
 
 - 上传为 multipart 单文件；流式写入临时文件并同步累计 SHA-256，超过 `UPLOAD_MAX_BYTES` 立即中止并返回 `UPLOAD_TOO_LARGE`（413），不留临时文件。
-- 不信任扩展名：`sniff_format` 判定非 EPUB 时删除临时文件并返回 `UNSUPPORTED_FORMAT`。ZIP 容器但缺少规范 `mimetype` 条目（首个条目、未压缩、内容为 `application/epub+zip`）的文件同样按非 EPUB 拒绝，不创建 `documents` 行；`mimetype` 合规但内部结构损坏的文件才进入解析并在 Job 阶段以 `INVALID_EPUB` 失败（M4）。
+- 不信任扩展名：`sniff_format` 判定格式。`epub` → 保存为 `<originals>/<file_hash>.epub`；`mobi`／`palmdoc` 走下列 MOBI 分支；其余（含 `zip_unknown`、`unknown`）删除临时文件并返回 415 `UNSUPPORTED_FORMAT`，不创建 `documents` 行。ZIP 容器但缺少规范 `mimetype` 条目（首个条目、未压缩、内容为 `application/epub+zip`）的文件同样按非 EPUB 拒绝；`mimetype` 合规但内部结构损坏的文件才进入解析并在 Job 阶段以 `INVALID_EPUB` 失败（M4）。
+- **MOBI 上传分支（M16）**：源文件保存为 `<originals>/<file_hash>.mobi`；`documents.file_hash`／`document_id`／`edition_id` 始终由**源文件** SHA-256 派生，转换产物只是派生数据。上传阶段先做确定性 DRM 探测（读取 Palm Database 记录 0 的 PalmDOC 头 `encryption_type`、MOBI 头 DRM offset 与 EXTH 加密标记，任一信号命中 → 400 `DRM_PROTECTED`；探测只读头部、不尝试解密），再检查重复上传／活动 Job；需要新转换时检查转换器可用性（未配置或不可执行 → 409 `CONVERTER_UNAVAILABLE`）。这些拒绝都不创建 Document/Job、不留下临时文件。
 - 原文件按内容寻址保存为 `<originals>/<file_hash>.<ext>`，不使用原始文件名；`documents.source_path` 存相对路径，删除时先校验解析后路径仍在 `originals` 目录内。
 - 上传阶段即创建 `documents` 行（`status=uploaded`，`edition_id=NULL`）以占用 `file_hash` 唯一身份；`edition_id` 在解析成功的事务中回填，因此 `documents.edition_id` 允许为空。
 
@@ -878,11 +882,31 @@ v1.1 新增字段：
 ### 7.5 MOBI 转换契约
 
 - 启动时检测 `ebook-convert` 是否存在；不存在时 EPUB 功能仍可使用。
-- 设置中允许用户配置 Calibre 可执行文件路径。
-- 使用参数数组调用子进程，禁止 shell 拼接用户文件名。
-- 设置转换超时、输出目录和进程取消。
-- 保存 `mobi -> epub` 的转换链、转换器版本和警告。
-- 明确拒绝或报错 DRM 文件，不尝试绕过。
+- 设置中允许用户配置 Calibre 可执行文件路径：本轮读 `CALIBRE_CONVERTER_PATH` 环境变量（M21 再补 `PUT /api/v1/settings` 与 `/settings` 页）；`GET /api/v1/capabilities` 的 `mobi` 只有在路径存在且可执行时才为 `true`。
+- 使用参数数组调用子进程，禁止 shell 拼接用户文件名：`[converter, source, output, "--mobi-output-format", ...]` 等参数全部以列表传入，`subprocess` 不经过 `shell=True`。
+- 设置转换超时（`CONVERSION_TIMEOUT_SECONDS`，默认 120s）、输出目录（`data/converted/<file_hash>.epub`）和进程取消：取消或超时终止整个进程组（POSIX `start_new_session` + `killpg`，Windows `taskkill /T` 作为兜底分支）。
+- 保存 `mobi -> epub` 的转换链、转换器版本和警告到 `documents.conversion_chain`，形状固定为：
+
+```json
+{
+  "converter": "calibre",
+  "converter_version": "8.5.0",
+  "chain": [{"from": "mobi", "to": "epub"}],
+  "warnings": []
+}
+```
+
+  EPUB 文档的 `conversion_chain` 为 `null`。`GET /api/v1/documents/{id}` 返回该字段；`converter_version` 由 `ebook-convert --version` 取得，失败时记 `null` 并在 `warnings` 说明。
+- 转换成功后只把 `data/converted/<file_hash>.epub` 交给 `EpubImporter` 解析，不写第二套正文解析逻辑；封面也从转换产物读取。
+- 明确拒绝或报错 DRM 文件，不尝试绕过：
+  - 上传阶段读取 Palm Database 记录 0 的头部信号（PalmDOC 头 `encryption_type != 0`、MOBI 头 `drm_offset != 0xFFFFFFFF`、EXTH 加密标记），任一命中直接 400 `DRM_PROTECTED`，不调用转换器；
+  - 转换阶段再做一次同样的头部探测（防止绕过上传路径），命中返回 `DRM_PROTECTED`；
+  - 转换器报错信息含 DRM/encryption 关键字时同样映射为 `DRM_PROTECTED`；其余非零退出为 `CONVERSION_FAILED`。
+- 转换产物是派生数据：删除文档时清理 `data/converted/<file_hash>.epub`（与封面、索引一致，清理失败只记 `warnings`、不阻断删除），删除 `delete_source=true` 时同时清理 `originals/<file_hash>.mobi`。
+- 重复上传同一 MOBI：`file_hash` 已存在且 `ready` 时返回 200 与既有 `document_id`，不重新转换（转换不重复执行，即使用户更换转换器）；转换中的重复上传返回 202 与活动 Job（7.1）。
+- 转换独立于 `parsing` 与 `indexing`：`stage` 依次为 `detecting → converting → parsing → indexing → ready`；进度按 10／20／30／80／100 报告。EPUB 不经过 `converting`。
+- 失败语义：`CONVERTER_UNAVAILABLE` 与 `DRM_PROTECTED` 在上传阶段同步返回（409／400）；若在转换阶段才发现（转换器被移除或压缩记录 DRM），Job 以同一错误码进入 `failed`，不留下 Section/Block。
+- 转换超时：Job `error_code=CONVERSION_FAILED`，`error_message` 说明超时，`error_detail` 保存本地细节；服务重启时未到终态的 `converting` Job 按 7.1 置 `IMPORT_INTERRUPTED`。
 
 ### 7.6 导入模块完成定义
 
@@ -914,7 +938,7 @@ DELETE /api/v1/documents/{document_id}?delete_source=false
    `reading_positions` 通过外键级联清理；`import_jobs` 随 `documents` 行级联清理；
 4. 将记忆中引用已删 Span 的证据逐条标记为 `evidence_stale`，并把附着该文档的
    用户笔记 `notes.status` 置为 `source_stale`；**不物理删除记忆与笔记**，保留审计并由用户显式清理；
-5. 若 `delete_source=true`，最后删除 `data/originals/` 中对应文件（删除前校验路径仍在目录内）；
+5. 若 `delete_source=true`，最后删除 `data/originals/` 中对应文件（删除前校验路径仍在目录内）；M16 起同时清理派生转换产物 `data/converted/<file_hash>.epub`（无论 `delete_source` 取值）与封面（M4）；
 6. 清理失败要返回部分完成状态与可定位日志编号，不能声称全部成功。
 
 删除不存在的文档返回 `DOCUMENT_NOT_FOUND`；已进入 `deleting` 的文档重复删除为幂等成功。
@@ -2562,9 +2586,9 @@ class ConceptCard(BaseModel):
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/health` | 服务、数据库、迁移状态 |
-| GET | `/api/v1/capabilities` | EPUB、MOBI／Calibre、Embedding、LLM 可用性 |
+| GET | `/api/v1/capabilities` | EPUB、MOBI／Calibre（路径存在且可执行）、Embedding、LLM 可用性 |
 | GET | `/api/v1/settings` | 非敏感配置与数据发送模式 |
-| PUT | `/api/v1/settings` | 修改本地设置；密钥不写日志 |
+| PUT | `/api/v1/settings` | 修改本地设置；密钥不写日志（M21 实现；M16 仍用 `CALIBRE_CONVERTER_PATH`） |
 
 ### 14.3 导入与书库
 
@@ -3498,6 +3522,7 @@ APP_DATABASE_URL=sqlite:///./data/app.db
 APP_LOG_LEVEL=INFO
 
 CALIBRE_CONVERTER_PATH=
+CONVERSION_TIMEOUT_SECONDS=120
 
 MODEL_PROVIDER=
 MODEL_NAME=
@@ -3536,6 +3561,13 @@ STUDY_GRAPH_ENABLED=false
 不影响已处于 `awaiting_confirmation` 的 Run（恢复按其 checkpoint 路径继续）。
 
 密钥只从本地环境或本地私密配置读取，不提交仓库，不出现在 Trace 和导出中。
+
+**`CALIBRE_*` 语义（v1.15，M16）**
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `CALIBRE_CONVERTER_PATH` | 空 | `ebook-convert` 可执行文件路径；空 = 未配置，MOBI 上传返回 409 `CONVERTER_UNAVAILABLE`，EPUB 不受影响 |
+| `CONVERSION_TIMEOUT_SECONDS` | 120 | 单次 MOBI→EPUB 转换的墙钟上限；超时终止进程组并返回 `CONVERSION_FAILED` |
 
 **`MODEL_*` 语义（v1.5，M9）**
 
@@ -4428,3 +4460,14 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D99 | 工具注册表新增 `get_learner_memory`（read_only）与 `propose_memory_write`（permission=proposal，只写 `memory_proposals(pending)`）；`propose_memory_write` 的 Span 必须在本 Run EvidencePacket 白名单内；提案 ID 由 `(run_id, n)` 确定性派生 | CLAUDE.md 第 4 条「记忆写入只能是提案」；与 M12 确定性提案 ID 一致 |
 | D100 | 用户显式创建记忆（含笔记「提升为记忆」）走 `POST /api/v1/memories`，直接 `active` 并写 `source_note_id`；不经过提案表 | EX4「用户主动操作，直接创建 active 记忆；不算 AI 提案」 |
 | D101 | M15 前端：阅读页右栏记忆 Tab 展示待确认提案与当前作品 active 记忆（批准/编辑后批准/拒绝/撤销）；新增 `/memories`（过滤、修订、撤销、导出入口）与 `/concepts`（概念卡、出现位置、未决问题）；M20 再扩展导出 UI 与更细筛选 | 15.1／15.3.2 要求 M15 接入记忆面板；页面骨架先落地，避免占位 |
+
+### A.18 v1.15 M16 MOBI 转换决策（2026-12-20）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D102 | `documents.file_hash`／`document_id`／`edition_id` 始终由 MOBI **源文件** SHA-256 派生；转换产物 `data/converted/<file_hash>.epub` 是派生数据，不参与身份。`persist_parsed_book` 用源 `file_hash` 覆盖 `ParsedBook.file_hash`（Block ID 仍由解析产物派生） | 同一 MOBI 重复上传命中既有 Document；转换产物可删除重建；避免转换后 EPub 哈希与另一 EPUB 版本冲突 |
+| D103 | 上传阶段同步做 DRM 头部探测（PalmDOC `encryption_type`／MOBI `drm_offset`／EXTH 加密标记，任一命中）与转换器可用性检测，分别返回 400 `DRM_PROTECTED`／409 `CONVERTER_UNAVAILABLE`，不创建 Document/Job；重复上传（已 `ready`／活动 Job）先于转换器检测，不要求 Calibre 仍在 | 「DRM 明确拒绝」与「无 Calibre 可操作错误」都在上传时给出最快反馈，且不留下垃圾行；探测只读文件头，不尝试解密 |
+| D104 | `conversion_chain = {"converter","converter_version","chain":[{"from":"mobi","to":"epub"}],"warnings":[]}`，EPUB 为 `null`；由 `GET /api/v1/documents/{id}` 返回 | 7.5 要求保存转换链与转换器版本；字段固定后前端可一次展示 |
+| D105 | 超时与取消都终止整个进程组（`start_new_session=True` + `os.killpg`；Windows 分支 `taskkill /T /F`）；超时映射 `CONVERSION_FAILED`（message 说明超时），取消走协作式 `cancelled` | Calibre 会派生子进程，单杀父进程会留孤儿；取消语义与 M3 一致 |
+| D106 | `converting` 阶段进度 20，阶段顺序 `detecting → converting → parsing → indexing → ready`；EPUB 跳过 `converting` | 阶段边界进度真实（spec 7.1）；不伪造百分比 |
+| D107 | Calibre 路径本轮只读 `CALIBRE_CONVERTER_PATH` 环境变量；`PUT /api/v1/settings` 与 `/settings` 页归 M21。`capabilities.mobi` 仅在路径存在且可执行时为 `true`；`capabilities.calibre_path_configured` 仍表示「路径已填写」 | 控制 M16 范围（DEV_PLAN「MOBI 最后、低学习收益高环境依赖」）；配置写入/前端设置页与其余设置项一起做 |
