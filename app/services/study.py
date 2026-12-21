@@ -1380,6 +1380,46 @@ def _enter_awaiting_confirmation(
         session.commit()
 
 
+def _validate_edit_approve_payload(
+    session: Session,
+    proposal_id: str | None,
+    body: ResumeCreate,
+) -> None:
+    """M17：edit_approve 的 payload 校验前置到状态推进之前（图/直接 Loop 同一口径）。
+
+    - `edited_payload` 必须是对象且校验后得到完整 payload（不做隐式字段合并——直接 Loop
+      的 `approve_proposal` 本来就是整包替换，图路径改为同一口径）；
+    - 提案不存在 → 404 `PROPOSAL_NOT_FOUND`；已非 pending → 422 `invalid_status`；
+    - payload 形状不合法 → 422 `INVALID_ARGUMENTS`（`details.reason=invalid_payload`）。
+    校验失败不改变 Run 状态、不发事件、不写记忆。
+    """
+    from app.domain.memory import validate_memory_payload
+    from app.repository import memory as memory_repo
+
+    if body.decision != "edit_approve":
+        return
+    if not proposal_id:
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            "确认型中断需要 proposal_id。",
+            422,
+            {"reason": "proposal_mismatch"},
+        )
+    proposal = memory_repo.get_proposal(session, proposal_id)
+    if proposal is None:
+        raise ServiceError(
+            "PROPOSAL_NOT_FOUND", "记忆提案不存在。", 404, {"proposal_id": proposal_id}
+        )
+    if proposal.status != "pending":
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            "仅 pending 提案可以批准。",
+            422,
+            {"reason": "invalid_status", "status": proposal.status},
+        )
+    validate_memory_payload(proposal.memory_type, body.edited_payload)
+
+
 def _finish_direct_confirmation(
     session: Session,
     run: StudyRun,
@@ -1654,6 +1694,9 @@ def resume_run(
                 422,
                 {"reason": "invalid_decision", "decision": body.decision},
             )
+        # M17 修复（Gate C 一致性）：edit_approve 的 payload 校验必须在状态推进前完成，
+        # 否则非法编辑会让 Run 卡在 running（直接 Loop）或被图路径静默接受（extra 字段）。
+        _validate_edit_approve_payload(session, str(proposal_id) if proposal_id else None, body)
         resume_value: Any = {
             "decision": body.decision,
             "edited_payload": body.edited_payload,

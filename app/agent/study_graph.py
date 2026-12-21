@@ -798,6 +798,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             runtime_obj.close()
         evidence_ids = list(result.evidence_span_ids)
         exhausted = list(result.exhausted_strategies)
+        # M17 修复（Gate C 一致性）：Loop 内 `propose_memory_write` 产生的提案 ID 必须透传，
+        # 否则图路径会静默丢弃 pending 提案并直接 completed，与直接 Loop 行为不一致。
+        proposal_ids = list(result.memory_proposal_ids or [])
         if result.status != "draft":
             return {
                 "loop_outcome": {
@@ -808,7 +811,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                     "steps": result.steps,
                     "usage": dict(result.usage),
                     "exhausted_strategies": exhausted,
+                    "memory_proposal_ids": proposal_ids,
                 },
+                "memory_proposal_ids": proposal_ids,
                 "evidence": evidence_ids,
                 "loop_steps": result.steps,
                 "loop_usage": dict(result.usage),
@@ -821,6 +826,7 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "loop_steps": result.steps,
             "loop_usage": dict(result.usage),
             "exhausted_strategies": exhausted,
+            "memory_proposal_ids": proposal_ids,
             "loop_outcome": None,
         }
 
@@ -1039,6 +1045,20 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         }
 
     async def maybe_propose_memory(state: StudyState) -> dict[str, Any]:
+        # M17 修复：Loop 内 `propose_memory_write` 已写入的 pending 提案优先进入确认中断，
+        # 不得再被下面的 open_question 规则提案覆盖/忽略。
+        tool_proposals = list(state.get("memory_proposal_ids") or [])
+        if tool_proposals:
+            proposal_id = tool_proposals[0]
+            with _session() as session:
+                proposal = study_repo.get_memory_proposal(session, proposal_id)
+                memory_type = proposal.memory_type if proposal is not None else "learner_note"
+            info = InterruptInfo(
+                kind="await_confirmation",
+                proposal_id=proposal_id,
+                prompt="请确认是否保存该记忆提案。",
+            ).model_dump(mode="json")
+            return {"memory_proposal_ids": tool_proposals, "interrupt": info}
         if not _save_memory_requested(state):
             return {"memory_proposal_ids": [], "interrupt": None}
         answer_dict = state.get("answer") or {}
@@ -1073,16 +1093,22 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                 scope = state.get("scope") or {}
                 work_ids = scope.get("work_ids") if isinstance(scope, dict) else None
                 work_id = work_ids[0] if work_ids else None
-            row = study_repo.upsert_memory_proposal(
-                session,
-                proposal_id=proposal_id,
-                run_id=runtime.run_id,
-                memory_type="open_question",
-                payload=payload,
-                evidence=evidence,
-                scope_work_id=work_id,
-                scope_document_id=document_id,
-            )
+            existing = study_repo.get_memory_proposal(session, proposal_id)
+            if existing is not None:
+                # 确定性 ID 已被 Loop 的 propose_memory_write 占用（(run_id, 1)）：沿用该提案，
+                # 不覆盖其 payload（重放幂等，D70）。
+                row = existing
+            else:
+                row = study_repo.upsert_memory_proposal(
+                    session,
+                    proposal_id=proposal_id,
+                    run_id=runtime.run_id,
+                    memory_type="open_question",
+                    payload=payload,
+                    evidence=evidence,
+                    scope_work_id=work_id,
+                    scope_document_id=document_id,
+                )
             session.commit()
             memory_type = row.memory_type
         runtime.emitter.emit(
@@ -1141,21 +1167,15 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                 proposal = study_repo.get_memory_proposal(session, str(proposal_id))
                 if proposal is not None:
                     if decision == "reject":
-                        study_repo.decide_memory_proposal(
-                            session, proposal, "rejected"
-                        )
+                        memory_service.reject_proposal(session, str(proposal_id))
                     elif decision in {"approve", "edit_approve"}:
-                        if decision == "edit_approve" and isinstance(edited_payload, dict):
-                            merged = dict(proposal.payload or {})
-                            merged.update(edited_payload)
-                            study_repo.decide_memory_proposal(
-                                session, proposal, "approved", payload=merged
-                            )
-                        else:
-                            study_repo.decide_memory_proposal(
-                                session, proposal, "approved"
-                            )
-                        study_repo.create_memory_from_proposal(session, proposal)
+                        # M17：与直接 Loop 同一口径——edit_approve 整包替换并校验 payload，
+                        # 批准时 upsert concepts（memory_service 统一负责）。
+                        memory_service.approve_proposal(
+                            session,
+                            str(proposal_id),
+                            edited_payload=edited_payload if decision == "edit_approve" else None,
+                        )
                     session.commit()
         return {"final_payload": final_payload}
 

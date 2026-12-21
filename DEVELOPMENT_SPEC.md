@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.15（2026-12-20）  
+> 文档状态：开发基线 v1.16（2026-12-20）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -34,6 +34,8 @@
 **v1.14 变更（2026-12-19，M15 记忆、概念卡与召回）**：落定记忆状态机与 14.7 API 形状——`memories`／`memory_proposals` 新增显式列 `scope_work_id`／`scope_document_id`／`source_note_id`／`source_proposal_id`（迁移 0008，回填 `payload_json.source_proposal_id`）；`evidence_json` 统一为 `[{"span_id": str, "status": "active" | "evidence_stale"}]`，删书时同时兼容历史字符串列表；各 `memory_type` 的 payload 形状冻结（`concept_card` 的 `ai_summary`／`learner_paraphrase`／`definition_span_ids`／`open_questions`／`aliases`／`original_terms`／`verification_status` 与 `concepts` 概念身份分层）；14.7 端点补齐请求/响应形状与错误码（`PROPOSAL_NOT_FOUND`／`MEMORY_NOT_FOUND`／`CONCEPT_NOT_FOUND` 仅作 API 错误码，不进 `TOOL_ERROR_CODES`）；`GET /api/v1/export` 返回带 `schema_version` 的分层 JSON（AI 摘要与用户复述分开，不导出原书与密钥）；`get_learner_memory`／`propose_memory_write` 注册为工具（后者 `permission=proposal`），`load_learner_context` 按 `scope_work_id` 过滤并注入模型上下文；笔记显式「提升为记忆」走 `POST /api/v1/memories`（`source_note_id`，直接 active）；M15 前端：阅读页右栏记忆 Tab 接入真实 API，新增 `/memories` 与 `/concepts` 页面。详见 6.3、10.8、10.9、13、14.7、15.1、15.3.2 与附录 A.17（D93–D101）。
 
 **v1.15 变更（2026-12-20，M16 MOBI 转换）**：落定 Calibre 转换契约——MOBI/PalmDOC 上传后 `documents.file_hash`／`document_id`／`edition_id` 始终由源文件 SHA-256 派生，转换产物 `converted/<file_hash>.epub` 是派生数据（删除文档时清理）；上传阶段做 DRM 探测（PalmDOC 头 encryption type ≠ 0 → 400 `DRM_PROTECTED`）与转换器检测（不可用 → 409 `CONVERTER_UNAVAILABLE`），均不创建 Document/Job；转换阶段 `detecting → converting → parsing`，参数数组调用子进程、`CONVERSION_TIMEOUT_SECONDS`（默认 120s）超时、取消时终止进程组，成功后复用 `EpubImporter`，不写第二套正文解析；`conversion_chain` 固定为 `{converter, converter_version, chain, warnings}`（EPUB 文档为 `null`），经 `GET /api/v1/documents/{id}` 返回；Calibre 路径本轮仍由 `CALIBRE_CONVERTER_PATH` 环境变量配置（`PUT /api/v1/settings` 与 `/settings` 页归 M21）。详见 7.1.1、7.5、14.2、18.1 与附录 A.18（D102–D107）。
+
+**v1.16 变更（2026-12-20，M17 Gate C 集成）**：不改变已有 P0 字段与契约形状，只补齐图路径与直接 Loop 的一致性并冻结 Gate C：①图路径 `run_agent_loop` 必须透传 Loop 内 `propose_memory_write` 产生的 `memory_proposal_ids`，`maybe_propose_memory` 发现已有工具提案时直接进入 `await_confirmation`（不再被 `open_question` 规则提案覆盖/忽略）；确定性提案 ID `proposal_{run_id}_1` 已被工具提案占用时沿用该行（幂等，不覆盖 payload）。②`edit_approve` 的 `edited_payload` 校验前移到状态推进之前（`awaiting_confirmation` 保持、不发事件、不写记忆），图路径与直接 Loop 同一口径：按 `memory_type` 整包校验（`extra=forbid`，不隐式合并），批准统一经 `memory_service.approve_proposal`（概念卡 upsert `concepts`）；非法 payload → 422 `INVALID_ARGUMENTS`（`details.reason="invalid_payload"`），提案不存在 → 404 `PROPOSAL_NOT_FOUND`，非 pending → 422 `invalid_status`。③Gate C 验收以 `tests/integration/test_gate_c.py`、`scripts/gate_c_audit.py` 与 `docs/M17_GATE_C_STATUS.md` 为准。详见 11.9、14.5 与附录 A.19（D108–D110）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -4471,3 +4473,11 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D105 | 超时与取消都终止整个进程组（`start_new_session=True` + `os.killpg`；Windows 分支 `taskkill /T /F`）；超时映射 `CONVERSION_FAILED`（message 说明超时），取消走协作式 `cancelled` | Calibre 会派生子进程，单杀父进程会留孤儿；取消语义与 M3 一致 |
 | D106 | `converting` 阶段进度 20，阶段顺序 `detecting → converting → parsing → indexing → ready`；EPUB 跳过 `converting` | 阶段边界进度真实（spec 7.1）；不伪造百分比 |
 | D107 | Calibre 路径本轮只读 `CALIBRE_CONVERTER_PATH` 环境变量；`PUT /api/v1/settings` 与 `/settings` 页归 M21。`capabilities.mobi` 仅在路径存在且可执行时为 `true`；`capabilities.calibre_path_configured` 仍表示「路径已填写」 | 控制 M16 范围（DEV_PLAN「MOBI 最后、低学习收益高环境依赖」）；配置写入/前端设置页与其余设置项一起做 |
+
+### A.19 v1.16 M17 Gate C 集成决策（2026-12-20）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D108 | 图路径 `run_agent_loop` 透传 `AgentLoopResult.memory_proposal_ids`；`maybe_propose_memory` 优先使用 Loop 内 `propose_memory_write` 已写入的 pending 提案进入 `await_confirmation`，不再生成第二条 `open_question` 规则提案；确定性 ID 已被占用时沿用该行（不覆盖 payload） | M17 发现图路径会静默丢弃工具提案并直接 `completed`，违反 M15「提案必须经用户确认」与 CLAUDE.md 第 4 条 |
+| D109 | `edit_approve` 的 `edited_payload` 校验前移到 `resume_run` 状态推进之前：图路径与直接 Loop 同一口径，按 `memory_type` 整包校验（`extra=forbid`，不隐式合并），批准统一调用 `memory_service.approve_proposal`（概念卡 upsert `concepts`）；校验失败 422 `INVALID_ARGUMENTS`（`invalid_payload`）／404 `PROPOSAL_NOT_FOUND`／422 `invalid_status`，且不改变 Run 状态、不发事件、不写记忆 | M17 发现直接 Loop 校验失败会把 Run 永久留在 `running`，图路径则接受未知字段并绕过概念 upsert；Gate C 必须两端一致 |
+| D110 | Gate C 验收证据：`tests/integration/test_gate_c.py`（离线全链路 + 图/直接 Loop 等价 + 重启恢复）、`scripts/gate_c_audit.py`（真实进程一致性审计）、`docs/M17_GATE_C_STATUS.md`；真实 Calibre 联调、真实模型端点联调与浏览器人工验收保持 `not_run` | Gate C 验收以可复现的离线测试与脚本为准，未运行项不得标为通过 |
