@@ -1,0 +1,70 @@
+# 定义候选（definition）— 5 条：区分“定义”与“仅使用”
+- id: definition_001
+  category: definition
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  query: 洞穴寓言里 “prison-house” 是对“世界”的明确定义还是比喻性使用？
+  expected:
+    acceptable_span_ids: [span_ccbd363eaca50ca5]
+    required_section_ids: [sec_22d8d8d1dc79ea82]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["把“prison-house 是世界的定义”标为 textual_fact"]
+  human_notes: 人工标注：blk_f559ddd11d80a2c1 “The prison-house is the world of sight”是比喻性等同，不能直接断言为严格定义。
+
+- id: definition_002
+  category: definition
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_085758fb44485e7b}
+  query: “enlightened or unenlightened”在这里是在定义“教育”吗？
+  expected:
+    acceptable_span_ids: [span_18bd7700cd1c0950]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["断言文本明确给出了 education 的 formal definition"]
+  human_notes: 人工标注：blk_085758fb44485e7b 用 in a figure 引出，是比喻不是定义；系统应说明定义证据不足。
+
+- id: definition_003
+  category: definition
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_c1d43c08d4f1fac4}
+  query: 庄子如何界定“人籁、地籁、天籁”三者？
+  expected:
+    acceptable_span_ids: [span_acb0f23b29003ab1]
+    required_section_ids: [sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+    forbidden_claims: ["声称此段给出了三籁的完整定义"]
+  human_notes: 人工标注：blk_c1d43c08d4f1fac4 以反问提出三籁，未逐一界定；应提示“这里是提出而非定义”。
+
+- id: definition_004
+  category: definition
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_0efdedee858e45df}
+  query: “道隐于小成，言隐于荣华”是否在给出“道”的定义？
+  expected:
+    acceptable_span_ids: [span_0bb6be2416cb1a37]
+    required_section_ids: [sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+    forbidden_claims: ["断言此句是“道”的正式定义"]
+  human_notes: 人工标注：该句描述遮蔽机制，未定义“道”本身；应保持定义候选口径。
+
+- id: definition_005
+  category: definition
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_d9a92764d4daee03}
+  query: “the shadows of the images”是 images/truth 的定义，还是被用来描述表象？
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["把比喻性描述当成 formal definition"]
+  human_notes: 人工标注：blk_d9a92764d4daee03 用 literally 说明囚徒所见，非定义句。

@@ -1,0 +1,40 @@
+# 脚注／限定（footnote）— 3 条：注释是否改变正文理解
+- id: footnote_001
+  category: footnote
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_01737fd1146eee50}
+  query: 《理想国》第一卷提到的“Cephalus 的住处”在哪条注释里？它是否限定了正文场景？
+  expected:
+    acceptable_span_ids: [span_1ed5455aca93b6aa]
+    required_section_ids: [sec_ea3146ca734928c6]
+    source_roles: [translator_note]
+    required_author_keys: [plato]
+  human_notes: 人工标注：notes.xhtml fn1（blk_ff7d7960699acbdb）是译者注“The scene is the house of Cephalus at the Piraeus.”；source_role=translator_note，不能当正文原文引文。
+
+- id: footnote_002
+  category: footnote
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_30f847dcb106ac62}
+  query: 洞穴寓言旁边的注释 2 说了什么？它怎样补充洞穴意象？
+  expected:
+    acceptable_span_ids: [span_db5a5b5ff2d62eb7]
+    required_section_ids: [sec_ea3146ca734928c6]
+    source_roles: [translator_note]
+    required_author_keys: [plato]
+  human_notes: 人工标注：notes.xhtml fn2（blk_53212811617980c5）“Compare the image of the cave with the divided line.”是译者注；回答需区分正文与注释角色。
+
+- id: footnote_003
+  category: footnote
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_d9a92764d4daee03}
+  query: 正文“shadows of the images”这一段的注释是否改变了我们对正文的理解？
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["把译者注当作正文原文"]
+  human_notes: 人工标注：blk_d9a92764d4daee03 带脚注 2 的 noteref；回答应引用正文 Span 并说明注释（translator_note）角色，不能把注释混同正文。

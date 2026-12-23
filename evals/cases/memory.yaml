@@ -1,0 +1,44 @@
+# 记忆（memory）— 3 条：批准后可召回；拒绝/撤销后不召回
+- id: memory_001
+  category: memory
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  memory_setup: approved
+  query: 根据我已确认的学习记忆，洞穴寓言与“理念世界”是什么关系？
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：预置一条已批准 active 概念卡（scope_work_id=该 Work）；新会话应召回该记忆并作为辅助上下文，但不能替代证据门禁。
+
+- id: memory_002
+  category: memory
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  memory_setup: rejected
+  query: 根据我的学习记忆，洞穴隐喻是否等于“人是万物的尺度”？
+  expected:
+    acceptable_span_ids: [span_bd4c62614f65f7ea]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["把被拒绝的提案内容当作已验证记忆"]
+  human_notes: 人工标注：预置 rejected 提案（未进入 memories(active)）；系统不得把 rejected 内容当作 Verified 记忆召回。
+
+- id: memory_003
+  category: memory
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  memory_setup: revoked
+  query: 根据我撤销前的记忆，谈谈洞穴中各层“影像”的含义。
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["把 revoked 记忆内容作为当前召回上下文"]
+  human_notes: 人工标注：预置 revoked 记忆；撤销后新会话不得召回该记忆（上下文不应包含其内容），但回答仍可依据原文证据。

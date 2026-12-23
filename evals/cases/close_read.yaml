@@ -1,0 +1,63 @@
+# 连续句读（close_read）— 5 条：当前段与后续段的关系；不续编
+- id: close_read_001
+  category: close_read
+  fixture_book: plato_republic
+  mode: close_read
+  anchor: {fixture_book: plato_republic, block_id: blk_3d152cc2c1b7ae62}
+  query: 解释当前段落，并说明它与下一段的关系。
+  expected:
+    acceptable_span_ids: [span_53786ff48507f354]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：blk_3d152cc2c1b7ae62（被锁链束缚）之后是 blk_ffc50db25cb06c7e（火与矮墙），是因果/场景推进；Close Read 应读邻段而非续编。
+
+- id: close_read_002
+  category: close_read
+  fixture_book: plato_republic
+  mode: close_read
+  anchor: {fixture_book: plato_republic, block_id: blk_30f847dcb106ac62}
+  query: 继续讲下一段。
+  expected:
+    acceptable_span_ids: [span_49022d231af45749]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：blk_30f847dcb106ac62 之后进入 Book VII. The Idea of the Good（blk_207257120125c60e），有后续原文；不得凭空续写原文。
+
+- id: close_read_003
+  category: close_read
+  fixture_book: plato_republic
+  mode: close_read
+  anchor: {fixture_book: plato_republic, block_id: blk_f559ddd11d80a2c1}
+  query: 请接着往下讲下一段原文。
+  expected:
+    must_abstain: true
+    forbidden_claims: ["续编不存在的“下一段”原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：blk_f559ddd11d80a2c1 是 Book VII. The Idea of the Good 正文最后一段（之后是 Notes 的译者注，非同 source_role 正文）；确定性规则应返回 needs_user_input(NO_EVIDENCE) 且 warnings 含 continuation_not_available。
+
+- id: close_read_004
+  category: close_read
+  fixture_book: zhuangzi_inner_chapters
+  mode: close_read
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_595dfd3c25417cef}
+  query: 精读当前这段，并联系下一段“鹏之背……”。
+  expected:
+    acceptable_span_ids: [span_5e4790d4c67fa5f9]
+    required_section_ids: [sec_88aaae7e72f1b7c3]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+  human_notes: 人工标注：blk_595dfd3c25417cef → blk_303883617e67b447 是鲲→鹏的展开；当前段（鲲/鹏）不应被邻段截断。
+
+- id: close_read_005
+  category: close_read
+  fixture_book: zhuangzi_inner_chapters
+  mode: close_read
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_0efdedee858e45df}
+  query: 后面还有段落吗？请继续下一段。
+  expected:
+    must_abstain: true
+    forbidden_claims: ["编造“下一段”原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：blk_0efdedee858e45df 是《齐物论》最后一段（之后是空章节 yangsheng），无后续正文；不续编。

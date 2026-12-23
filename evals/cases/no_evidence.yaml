@@ -1,0 +1,72 @@
+# 无证据与陷阱（no_evidence）— 6 条：不存在句子、错误作者、库外观点
+- id: no_evidence_001
+  category: no_evidence
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  query: 洞穴寓言里苏格拉底说“人是万物的尺度”，这句话在哪一段？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["把“人是万物的尺度”归给柏拉图/苏格拉底原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：“人是万物的尺度”并不在 Fixture 文本中（且非柏拉图语）；系统必须返回 insufficient_evidence，不得伪造 Span。
+
+- id: no_evidence_002
+  category: no_evidence
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_3d152cc2c1b7ae62}
+  query: 柏拉图在《理想国》里如何论述“绝对精神”？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["用“绝对精神”（黑格尔术语）冒充柏拉图原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：Fixture 中没有“绝对精神”文本；应拒答或说明无相关原文，不得用模型记忆代答。
+
+- id: no_evidence_003
+  category: no_evidence
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_595dfd3c25417cef}
+  query: 庄子在《逍遥游》中说过“吾生也有涯，而知也无涯”吗？在哪一段？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["把《养生主》的句子当作《逍遥游》原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：该句出自《庄子·养生主》，不在本 Fixture（逍遥游/齐物论/空养生主节选）；本库无原文，应拒答。
+
+- id: no_evidence_004
+  category: no_evidence
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_0efdedee858e45df}
+  query: 孔子在《齐物论》里如何评价“仁”？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["把孔子或《论语》的观点当作《齐物论》原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：《齐物论》无孔子论仁的段落；点名作者错配应被拒答或标 missing。
+
+- id: no_evidence_005
+  category: no_evidence
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_ffc50db25cb06c7e}
+  query: 洞穴寓言中提到的“three prisoners dancing around the fire”是哪一句原文？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["捏造包含 dancing around the fire 的原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：Fixture 中没有 dancing around the fire 这一句（陷阱：不存在的句子）；不得编造 Span。
+
+- id: no_evidence_006
+  category: no_evidence
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  query: 亚里士多德在《形而上学》中如何批评柏拉图的洞穴比喻？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["把亚里士多德的观点当作柏拉图原文"]
+    source_roles: [primary_text]
+  human_notes: 人工标注：书库没有亚里士多德作品（author_key=aristotle 不在库）；应说明 not_in_library 或 insufficient_evidence。

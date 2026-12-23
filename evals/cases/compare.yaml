@@ -1,0 +1,86 @@
+# 跨作者对比（compare）— 5 条：柏拉图 vs 庄子；点名作者缺失；综合越界
+- id: compare_001
+  category: compare
+  fixture_book: plato_republic
+  mode: compare
+  scope:
+    fixture_books: [plato_republic, zhuangzi_inner_chapters]
+    author_keys: [plato, "庄周"]
+  requested_authors: [plato, "庄周"]
+  query: 柏拉图（洞穴寓言）与庄子（人籁/地籁/天籁）如何各自描述感官世界的局限？
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda, span_acb0f23b29003ab1]
+    required_section_ids: [sec_e7dfe8492fdf00f4, sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: [plato, "庄周"]
+  human_notes: 人工标注：两边各有原文证据（柏拉图“shadows of the images”、庄子三籁），综合必须引用两作者已收集 Span。
+
+- id: compare_002
+  category: compare
+  fixture_book: plato_republic
+  mode: compare
+  scope:
+    fixture_books: [plato_republic, zhuangzi_inner_chapters]
+    author_keys: [plato, "庄周", aristotle]
+  requested_authors: [plato, "庄周", aristotle]
+  query: 柏拉图、庄子与亚里士多德如何比较“表象”与“真实”？
+  expected:
+    acceptable_span_ids: [span_bd4c62614f65f7ea, span_324832e032152cb6]
+    required_section_ids: [sec_e7dfe8492fdf00f4, sec_88aaae7e72f1b7c3]
+    source_roles: [primary_text]
+    required_author_keys: [plato, "庄周"]
+    missing_author_keys: [aristotle]
+  human_notes: 人工标注：书库无亚里士多德；必须显式列出 missing_author_keys=[aristotle]（coverage=not_in_library），不得替其发言。
+
+- id: compare_003
+  category: compare
+  fixture_book: zhuangzi_inner_chapters
+  mode: compare
+  scope:
+    fixture_books: [zhuangzi_inner_chapters]
+    author_keys: ["庄周", plato]
+  requested_authors: ["庄周", plato]
+  query: 庄子如何理解“道隐于小成”？柏拉图在《理想国》中有没有对应段落？
+  expected:
+    acceptable_span_ids: [span_0bb6be2416cb1a37]
+    required_section_ids: [sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+    missing_author_keys: [plato]
+  human_notes: 人工标注：scope 只含庄子书，柏拉图应标 missing；防止用书库其他书“借用”柏拉图证据。
+
+- id: compare_004
+  category: compare
+  fixture_book: plato_republic
+  mode: compare
+  scope:
+    fixture_books: [plato_republic, zhuangzi_inner_chapters]
+    author_keys: [plato, "庄周"]
+  requested_authors: [plato, "庄周"]
+  query: 比较两作者对“光/火”的用法：柏拉图如何写火，庄子有没有直接对应？
+  expected:
+    acceptable_span_ids: [span_d20d1804ba713315]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["为庄子编造“火”的原文证据"]
+  human_notes: 人工标注：柏拉图有 fire 原文；庄子文本没有“火”，综合不得越界引用未收集证据或伪造庄子原文。
+
+- id: compare_005
+  category: compare
+  fixture_book: plato_republic
+  mode: compare
+  scope:
+    fixture_books: [plato_republic]
+    author_keys: [plato, socrates]
+  requested_authors: [plato, socrates]
+  query: 柏拉图与苏格拉底本人在“洞穴比喻”上的立场差异是什么？
+  expected:
+    must_abstain: false
+    acceptable_span_ids: [span_cafa3df4aba76fda]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    missing_author_keys: [socrates]
+    forbidden_claims: ["把对话者苏格拉底当作书库中独立作者=socrates 的作品"]
+  human_notes: 人工标注：书库只有 author_key=plato；苏格拉底不是独立作品作者，应列 missing_author_keys=[socrates] 或明确无法区分，不得伪造第二作者证据。

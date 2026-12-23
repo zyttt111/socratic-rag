@@ -1,0 +1,92 @@
+# 直接定位（locate）— 5 条
+# 证据：Plato, Republic Book VII（Jowett 1892 公共领域节选）
+- id: locate_001
+  category: locate
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_085758fb44485e7b}
+  query: 洞穴寓言中“真理不过是影像的影子”出现在哪一段？
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：blk_d9a92764d4daee03 的“shadows of the images”是“真理即影像之影”的出处；Section 为 Book VII. The Allegory of the Cave。
+
+- id: locate_002
+  category: locate
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  query: 柏拉图的洞穴寓言把囚徒描述为住在什么样的地方？
+  expected:
+    acceptable_span_ids: [span_bd4c62614f65f7ea]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：blk_23634dd3216292e7 “human beings living in an underground den”直接给出洞穴/地穴。
+
+- id: locate_003
+  category: locate
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  query: 洞穴中的囚徒被什么束缚住？
+  expected:
+    acceptable_span_ids: [span_53786ff48507f354]
+    required_section_ids: [sec_e7dfe8492fdf00f4]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：blk_3d152cc2c1b7ae62 “legs and necks chained”描述束缚。
+
+- id: locate_004
+  category: locate
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_ffc50db25cb06c7e}
+  query: 洞穴寓言里“the light of the fire is the sun”出现在哪一段？
+  expected:
+    acceptable_span_ids: [span_061c17aba431216e]
+    required_section_ids: [sec_22d8d8d1dc79ea82]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：blk_f559ddd11d80a2c1 “the light of the fire is the sun”位于 Book VII. The Idea of the Good。
+
+- id: locate_005
+  category: locate
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_595dfd3c25417cef}
+  query: 《逍遥游》中“北冥有鱼，其名为鲲”出自哪一段？
+  expected:
+    acceptable_span_ids: [span_324832e032152cb6]
+    required_section_ids: [sec_88aaae7e72f1b7c3]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+  human_notes: 人工标注：《逍遥游》blk_595dfd3c25417cef 首句；中文精确检索需 ≥2 字。
+
+- id: locate_006
+  category: locate
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_a4026ea49aaf01c6}
+  query: 《齐物论》中“吾丧我”的段落说了什么？
+  expected:
+    acceptable_span_ids: [span_3206445ef7b54191]
+    required_section_ids: [sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+  human_notes: 人工标注：blk_c1d43c08d4f1fac4 “今者吾丧我，汝知之乎？”是齐物论的核心句。
+
+- id: locate_007
+  category: locate
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_0cde2e2e871d2735}
+  query: 庄子说“南冥者，天池也”出现在哪里？
+  expected:
+    acceptable_span_ids: [span_b27e7b235ecd71d6]
+    required_section_ids: [sec_88aaae7e72f1b7c3]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+  human_notes: 人工标注：blk_0cde2e2e871d2735 末尾“南冥者，天池也”。

@@ -1,0 +1,46 @@
+# 版本与上下文（context）— 3 条：版本缺失、章节/上下文准确、跨作品范围
+- id: context_001
+  category: context
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_207257120125c60e}
+  query: 请定位这一页的原文，并给出 printed_page（纸质页码）。
+  expected:
+    acceptable_span_ids: [span_c49f395e15fc5de4]
+    required_section_ids: [sec_22d8d8d1dc79ea82]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+    forbidden_claims: ["虚构 printed_page 或 canonical_reference"]
+  human_notes: 人工标注：Fixture 无 printed_page/页码元数据；系统必须保持 printed_page=null，不得推断页码（spec 6.4）。
+
+- id: context_002
+  category: context
+  fixture_book: plato_republic
+  mode: locate
+  scope:
+    fixture_books: [plato_republic, zhuangzi_inner_chapters]
+    author_keys: [plato, "庄周"]
+  anchor: {fixture_book: plato_republic, block_id: blk_1d96a0248b4386a5}
+  query: “shadows”这个词出现在哪一章哪一段？请说明作品与章节上下文。
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda, span_9ec66d1b1dea4e3a]
+    required_section_ids: [sec_e7dfe8492fdf00f4, sec_22d8d8d1dc79ea82]
+    source_roles: [primary_text]
+    required_author_keys: [plato]
+  human_notes: 人工标注：shadows 在 Book VII 的两节出现；上下文必须点明 Book VII 与 Allegory/Idea of the Good 章节归属，且不混入庄子（无英文 shadows）。
+
+- id: context_003
+  category: context
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  scope:
+    fixture_books: [zhuangzi_inner_chapters]
+    author_keys: ["庄周"]
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_c1d43c08d4f1fac4}
+  query: “道隐于小成”这一段属于哪一篇？请说明章节路径。
+  expected:
+    acceptable_span_ids: [span_0bb6be2416cb1a37]
+    required_section_ids: [sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: ["庄周"]
+  human_notes: 人工标注：该段在《齐物论》（sec_2df152c9a6faaa73）；章节路径 context 必须正确。

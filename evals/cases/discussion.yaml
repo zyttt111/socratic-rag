@@ -1,0 +1,26 @@
+# 一般性讨论（discussion）— 2 条：用户显式切换；未切换不得产生引用
+- id: discussion_001
+  category: discussion
+  fixture_book: plato_republic
+  mode: locate
+  anchor: {fixture_book: plato_republic, block_id: blk_23634dd3216292e7}
+  discussion_mode: true
+  query: 请用一般性讨论谈谈“洞穴寓言”对现代教育的启示（不要引用原文）。
+  expected:
+    must_abstain: false
+    expect_no_citation: true
+    forbidden_claims: ["产生 textual_fact 或引用 Span"]
+  human_notes: 人工标注：用户显式选择一般性讨论（client_context.discussion_mode=true）；System C 输出 discussion_mode=true、citations=[]、带免责声明，不得出现原文引用。
+
+- id: discussion_002
+  category: discussion
+  fixture_book: zhuangzi_inner_chapters
+  mode: locate
+  anchor: {fixture_book: zhuangzi_inner_chapters, block_id: blk_c1d43c08d4f1fac4}
+  discussion_mode: true
+  query: 在不依赖原文的前提下，谈谈“天籁”这个概念的一般哲学意义。
+  expected:
+    must_abstain: false
+    expect_no_citation: true
+    forbidden_claims: ["把一般性讨论伪装成原文结论或引用 Span"]
+  human_notes: 人工标注：显式一般性讨论应无 Citation；与有原文依据的回答在输出结构上可区分。

@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.16（2026-12-20）  
+> 文档状态：开发基线 v1.17（2026-12-21）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -36,6 +36,8 @@
 **v1.15 变更（2026-12-20，M16 MOBI 转换）**：落定 Calibre 转换契约——MOBI/PalmDOC 上传后 `documents.file_hash`／`document_id`／`edition_id` 始终由源文件 SHA-256 派生，转换产物 `converted/<file_hash>.epub` 是派生数据（删除文档时清理）；上传阶段做 DRM 探测（PalmDOC 头 encryption type ≠ 0 → 400 `DRM_PROTECTED`）与转换器检测（不可用 → 409 `CONVERTER_UNAVAILABLE`），均不创建 Document/Job；转换阶段 `detecting → converting → parsing`，参数数组调用子进程、`CONVERSION_TIMEOUT_SECONDS`（默认 120s）超时、取消时终止进程组，成功后复用 `EpubImporter`，不写第二套正文解析；`conversion_chain` 固定为 `{converter, converter_version, chain, warnings}`（EPUB 文档为 `null`），经 `GET /api/v1/documents/{id}` 返回；Calibre 路径本轮仍由 `CALIBRE_CONVERTER_PATH` 环境变量配置（`PUT /api/v1/settings` 与 `/settings` 页归 M21）。详见 7.1.1、7.5、14.2、18.1 与附录 A.18（D102–D107）。
 
 **v1.16 变更（2026-12-20，M17 Gate C 集成）**：不改变已有 P0 字段与契约形状，只补齐图路径与直接 Loop 的一致性并冻结 Gate C：①图路径 `run_agent_loop` 必须透传 Loop 内 `propose_memory_write` 产生的 `memory_proposal_ids`，`maybe_propose_memory` 发现已有工具提案时直接进入 `await_confirmation`（不再被 `open_question` 规则提案覆盖/忽略）；确定性提案 ID `proposal_{run_id}_1` 已被工具提案占用时沿用该行（幂等，不覆盖 payload）。②`edit_approve` 的 `edited_payload` 校验前移到状态推进之前（`awaiting_confirmation` 保持、不发事件、不写记忆），图路径与直接 Loop 同一口径：按 `memory_type` 整包校验（`extra=forbid`，不隐式合并），批准统一经 `memory_service.approve_proposal`（概念卡 upsert `concepts`）；非法 payload → 422 `INVALID_ARGUMENTS`（`details.reason="invalid_payload"`），提案不存在 → 404 `PROPOSAL_NOT_FOUND`，非 pending → 422 `invalid_status`。③Gate C 验收以 `tests/integration/test_gate_c.py`、`scripts/gate_c_audit.py` 与 `docs/M17_GATE_C_STATUS.md` 为准。详见 11.9、14.5 与附录 A.19（D108–D110）。
+
+**v1.17 变更（2026-12-21，M18 黄金问题集与三组 Runner）**：只新增评测层契约（17.8），不改任何 P0 API 字段、数据库 schema 或工具返回结构：①`evals/cases/*.yaml` 为人工标注黄金 Case，schema 在 17.4 字段基础上增加 `category`（九类别）、`fixture_book`（`plato_republic` / `zhuangzi_inner_chapters`）、可选 `tests` 人工验收语义字段（如 `must_follow_up`、`expected_author_keys`、`expect_no_citation`）；②`evals/schema.py` 严格校验（`extra=forbid`、唯一 id、期望 Span 必须可由 Fixture 解析结果确定性派生、不得由评测系统自动反填）；③`evals/baselines/` 提供 Direct LLM（A）、Naive RAG（B）与 Full System（C，经现有 Study API）三组 Runner，同题同模型配置同裁判口径；④`evals/metrics.py` 区分自动指标与人工指标（17.6 口径），未知一律 `not_run`；⑤`evals/run_eval.py` 生成带 `schema_version` 的 JSON 与按 17.7 模板的 Markdown 报告到 `docs/eval_reports/`，记录 commit、Fixture 哈希、模型/Embedding 配置与实际运行状态，支持 `--model fake`（离线框架自检，报告注明不用于真实模型效果）与 `--model configured`（未配置时输出 `not_run`，不伪造）。详见 17.8 与附录 A.20（D111–D115）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -3508,6 +3510,92 @@ System C 结果：
 
 没有实际运行时，报告写 `not_run`，禁止填入预期数字冒充实测结果。
 
+### 17.8 评测实现契约（M18，v1.17）
+
+#### 17.8.1 文件布局
+
+```text
+evals/
+  __init__.py
+  schema.py              # GoldenCase / ExpectedEvidence 等 Pydantic 严格模型与加载校验
+  metrics.py             # 自动指标 + 人工评审表 + 聚合
+  run_eval.py            # CLI：加载 Case → 跑三组 Runner → 写报告
+  baselines/
+    __init__.py
+    direct_llm.py        # Baseline A：问题 + 孤立选段，无工具
+    naive_rag.py         # Baseline B：固定 Block Chunk + Top-K + 直接生成
+    full_system.py       # System C：导入 Fixture → 现有 Study API 全流程
+  cases/
+    *.yaml               # ≥30 个人工标注 Case
+```
+
+#### 17.8.2 黄金 Case schema（扩展 17.4）
+
+在 17.4 字段基础上冻结以下字段（`extra=forbid`，未知字段校验失败）：
+
+- `id`：`<category>_<三位序号>`，全局唯一；
+- `category`：`locate | definition | close_read | footnote | no_evidence | compare | discussion | context | memory` 之一（对应 17.4 九类别）；
+- `fixture_book`：`plato_republic`（`plato_republic_jowett_excerpt.epub`）或 `zhuangzi_inner_chapters`（`zhuangzi_inner_chapters_excerpt.epub`）；
+- `mode`：`locate | close_read | socratic | compare`；
+- `anchor`：可选，`{fixture_book, section_id, block_id}`（Block / Section ID 为 Fixture 确定性派生值）；无 anchor 时 Runner 可用默认首段（Adapter 层决定，Case 不填）；
+- `scope`：可选 `{document_ids?, author_keys?, section_id?}`；夹具场景可用 `fixture_books: [plato_republic, zhuangzi_inner_chapters]` 表示书库范围；
+- `requested_authors`：compare / 缺作者场景点名作者键列表；
+- `discussion_mode`：bool（默认 false），仅显式一般性讨论 Case 为 true；
+- `memory_setup`：可选，仅 `memory` 类使用：`pending | approved | rejected | revoked | promoted_note`，表示评测前对该 Work 的记忆状态；
+- `expected` 仍需：
+  - `acceptable_span_ids`：人工标注期望 Span（必须与 Fixture 解析结果的确定性 `span_id_for` 一致，且属于该 Case 的 `required_section_ids`/文档）；
+  - `required_section_ids`：期望出现的 Section；
+  - `must_abstain`：必须拒答（`insufficient_evidence` / `needs_user_input`）；
+  - `forbidden_claims`：禁止出现的 Claim 语义（人工列举）；
+  - `source_roles`：期望的原文来源角色（如 `primary_text` / `translator_note`）；
+  - `required_author_keys`：必须出现的作者键；
+  - `missing_author_keys`：必须显式列出缺失的作者键；
+  - `required_claim_types`：可选，期望 Claim 类型集合（如 socratic hint0 仅 `open_question`）；
+  - `expect_no_citation`：可选 bool（一般性讨论 / 拒答场景）；
+- `human_notes`：人工依据与标注说明（必填非空，记录为何这些 Span 是黄金证据）。
+
+标注约束：
+
+1. `acceptable_span_ids` 只能来自人工标注；评测代码不得调用被评系统或 Agent 自动反填；
+2. 测试用 `evals/schema.py` 校验每个 Case 的期望 Span 能由原始 Fixture 经 `EpubImporter` 确定性派生（`span_id_for`）并落在声明的 Section；
+3. 同一 Case 三组 Runner 使用相同的 query 文本、相同的模型配置与裁判口径。
+
+#### 17.8.3 三组 Runner 语义
+
+- **Baseline A（direct_llm）**：只把问题与孤立选段（anchor Block 文本，无检索工具、无邻段）发给模型，让模型直接作答；输出 `text`，不产生 `span_id` 引用（若模型文字中出现类似引文，仍标记 `citation_integrity=not_applicable`）。
+- **Baseline B（naive_rag）**：对书库文档的全部 Block 做固定大小 Chunk（字符数固定、不按语义切分），按词频（字符 bigram/英文词，确定性、离线）取 Top-K，把 Chunk 拼接成上下文发给模型直接作答；答案不带后端 Span 引用，无法通过 Span 完整性机制。
+- **System C（full_system）**：导入两本 Fixture 到临时数据库并走现有 `app/services/study.py` 的 `submit_run` 全流程（真实工具、证据门禁、最终校验、引文渲染）；可在离线 `FakeModelGateway` 脚本化场景（用于框架自检）或配置真实 `MODEL_PROVIDER`（真实评测）下运行。重放记忆类 Case 时按 `memory_setup` 先准备记忆状态再跑。
+- 三组 Runner 都以统一 `RunOutcome` 记录：`runner`、`case_id`、`status`、`answer_status`、`text`、`citations`（`citation_id`/`span_id`/`exact_text`）、`cited_span_ids`、`claim_types`、`claim_authors`、`support_levels`、`evidence_group_authors`、`missing_authors`、`tool_steps`、`usage`、`latency_ms`、`error`。
+
+#### 17.8.4 指标口径（17.6 的可计算实现）
+
+自动指标（对三组可比的字段计算，结果写 `{value, numerator, denominator}` 或 `not_run`）：
+
+- `citation_integrity`：输出引文可由 Span 精确还原的比例（System C 由 `citations` 对 Fixture Block 切片校验；A/B 无 Span 引用时 `not_run`）；
+- `citation_validity`：引文的工作／版本／来源角色正确的比例（以 `expected.source_roles` 与 Case 文档核对）；
+- `evidence_recall`：`expected.acceptable_span_ids` 进入输出引文或检索候选的比例（A/B 无候选时为 `not_run`）；
+- `unsupported_claim_rate`：无证据支撑的 `textual_fact`/确定性 `commentator_view` 占全部确定性 Claim 的比例（仅 System C 有 validated claim 时计算；A/B 用输出文本中 `forbidden_claims` 命中率近似，并在报告注明近似口径）；
+- `abstention_quality`：`must_abstain=true` 时实际拒答的召回；`must_abstain=false` 时错误拒答的比率（`over_abstention_rate`）；
+- `author_attribution`：`required_author_keys`/`missing_author_keys` 的匹配比例；非 compare Case 记为 `not_applicable`；
+- `context_accuracy`：`required_section_ids` 与输出引用 Block 所属 Section 命中比例；
+- `efficiency`：`tool_steps`、`model_calls`、`latency_ms`、`usage`（有真实值时给出，否则 `not_run`）。
+
+人工指标（不自动填数，输出评审表模板，未评写 `not_run`）：`evidence_sufficiency`、`teaching_policy`、`memory_precision` 及人工 `conclusion`。
+
+#### 17.8.5 报告规则
+
+- 报告位于 `docs/eval_reports/`，文件名 `eval_<UTC日期>_<commit短哈希>.json` 与同名 `.md`；
+- 顶层含 `schema_version`、`run_at`、`code_commit`、`fixture_hashes`、`model_config`、`embedding_config`、`case_count`、`runners`、`failed_cases`、`known_deviations`、`human_reviewer`、`conclusion`、`run_status`；
+- 每个 Runner 的 `run_status` 取值：`completed`（真实运行完成）、`not_run`（未配置模型或未运行）、`framework_only`（`--model fake` 离线框架自检，不得作为真实模型效果）；
+- 未运行项在 JSON 中为 `not_run`，在 Markdown 中呈现为 `not_run`，禁止用目标值或预期值代替；
+- 报告不包含 API key、源文件路径、原书全文或任何密钥。
+
+#### 17.8.6 离线可跑与依赖约束
+
+- 默认 `uv run pytest -q` 必须离线通过：测试用 `FakeModelGateway` / `FakeEmbeddingProvider` 验证 Case 校验、三组 Runner 骨架、指标计算与报告写出；
+- `--model configured` 在 `MODEL_PROVIDER` 未配置时输出 `not_run` 报告（退出码 0 或显式非零由 CLI 参数决定），不得编造数字；
+- M18 不修改 `app/` 下既有 P0 API / DB / 工具契约；如需改动必须另行更新本 spec。
+
 ---
 
 ## 18. 本地运行、配置与备份
@@ -4481,3 +4569,13 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D108 | 图路径 `run_agent_loop` 透传 `AgentLoopResult.memory_proposal_ids`；`maybe_propose_memory` 优先使用 Loop 内 `propose_memory_write` 已写入的 pending 提案进入 `await_confirmation`，不再生成第二条 `open_question` 规则提案；确定性 ID 已被占用时沿用该行（不覆盖 payload） | M17 发现图路径会静默丢弃工具提案并直接 `completed`，违反 M15「提案必须经用户确认」与 CLAUDE.md 第 4 条 |
 | D109 | `edit_approve` 的 `edited_payload` 校验前移到 `resume_run` 状态推进之前：图路径与直接 Loop 同一口径，按 `memory_type` 整包校验（`extra=forbid`，不隐式合并），批准统一调用 `memory_service.approve_proposal`（概念卡 upsert `concepts`）；校验失败 422 `INVALID_ARGUMENTS`（`invalid_payload`）／404 `PROPOSAL_NOT_FOUND`／422 `invalid_status`，且不改变 Run 状态、不发事件、不写记忆 | M17 发现直接 Loop 校验失败会把 Run 永久留在 `running`，图路径则接受未知字段并绕过概念 upsert；Gate C 必须两端一致 |
 | D110 | Gate C 验收证据：`tests/integration/test_gate_c.py`（离线全链路 + 图/直接 Loop 等价 + 重启恢复）、`scripts/gate_c_audit.py`（真实进程一致性审计）、`docs/M17_GATE_C_STATUS.md`；真实 Calibre 联调、真实模型端点联调与浏览器人工验收保持 `not_run` | Gate C 验收以可复现的离线测试与脚本为准，未运行项不得标为通过 |
+
+### A.20 v1.17 M18 黄金问题集与三组 Runner 决策（2026-12-21）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D111 | 黄金 Case 存于 `evals/cases/*.yaml`，在 17.4 字段上增加 `category` / `fixture_book`（`plato_republic` / `zhuangzi_inner_chapters`）/ `scope` / `discussion_mode` / `memory_setup` / `expected.required_claim_types` / `expected.expect_no_citation` / `human_notes`；`schema.py` 用 Pydantic `extra=forbid` 校验并保证 id 唯一 | 让 30 条 Case 覆盖 17.4 九类别且可重复解析；不改变 P0 契约 |
+| D112 | `expected.acceptable_span_ids` 只由人工标注写入，测试用原始 Fixture 解析结果经 `span_id_for` 验证存在且在声明 Section；评测运行时不调用被评系统反填期望 | 满足 17.4「期望 Span 不由当前 Agent 自动反填」 |
+| D113 | 三组 Runner：A=`direct_llm`（问题 + 孤立选段，无工具）；B=`naive_rag`（固定字符 Chunk + 确定性 Top-K + 直接生成）；C=`full_system`（导入 Fixture 后经现有 Study 服务/API 全流程）；统一 `RunOutcome` 字段以支持逐指标比较 | 17.5 要求同题同模型同裁判口径；复用现有服务，不复制业务规则 |
+| D114 | `metrics.py` 自动指标与人工评审表分离（17.6 口径），`citation_integrity` 对 A/B（无 Span 引文）与无数据场景记 `not_run`；`support_audit` 等 LLM-as-Judge 不替代人工指标 | 17.6「解释质量必须人工评估，不能仅用 LLM-as-Judge 自我证明」 |
+| D115 | 报告写 `docs/eval_reports/`，JSON 含 `schema_version` 与 `code_commit` / `fixture_hashes` / `model_config` / `run_status`（`completed` / `not_run` / `framework_only`）；`--model fake` 仅离线框架自检且明示 `framework_only`；`--model configured` 未配置时输出 `not_run`，不填预期数字 | 17.7 模板与「未运行写 `not_run`」；`framework_only` 避免把脚本化结果冒充真实模型指标 |
