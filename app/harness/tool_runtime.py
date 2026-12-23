@@ -404,8 +404,12 @@ class ToolRuntime:
     def effective_settings(self) -> Settings:
         return self.settings or get_settings()
 
-    def schemas(self) -> list[dict[str, Any]]:
-        return [spec.json_schema() for spec in self.registry.values()]
+    def schemas(self, mode: StudyMode | None = None) -> list[dict[str, Any]]:
+        """工具 JSON Schema 列表；传 `mode` 时只暴露该模式允许的工具（16.4 白名单）。"""
+        specs = self.registry.values()
+        if mode is not None:
+            specs = [spec for spec in specs if mode_allows_tool(mode, spec)]
+        return [spec.json_schema() for spec in specs]
 
     def register(self, spec: ToolSpec) -> None:
         self.registry[spec.name] = spec

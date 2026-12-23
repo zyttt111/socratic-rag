@@ -75,9 +75,21 @@ def _epub_type(el: etree._Element) -> str:
     return (el.get(f"{{{OPS_NS}}}type") or "").lower()
 
 
+def _iter_text(el: etree._Element):
+    """按文档顺序产出文本，跳过 script/style/head 等不可见标签的内容。"""
+    if _local(el) in _SKIP_TAGS:
+        return
+    if el.text:
+        yield el.text
+    for child in el:
+        yield from _iter_text(child)
+        if child.tail:
+            yield child.tail
+
+
 def _text_of(el: etree._Element) -> str:
     # "" 连接而不是 " "：避免在脚注锚点两侧、CJK 文本中引入额外空格。
-    return normalize_text("".join(el.itertext()))
+    return normalize_text("".join(_iter_text(el)))
 
 
 def _has_block_child(el: etree._Element) -> bool:

@@ -126,6 +126,33 @@ def _missing_author_groups(evidence_packets: list[EvidencePacket]) -> dict[str, 
     return missing
 
 
+def _version_difference_marker(document_ids: list[str]) -> str:
+    """版本差异声明标记（spec 8.5 / 11.4）：`version_difference:<doc_a>,<doc_b>`。"""
+    return "version_difference:" + ",".join(sorted(document_ids))
+
+
+def _referenced_document_ids(
+    answer: StudyAnswer, whitelist: dict[str, EvidenceItem]
+) -> list[str]:
+    """同一作品（作者+作品名）被引用的不同 Document（版本）列表；去重、排序。
+
+    跨作者 compare 引用不同作者的 Document 是正常行为，不算版本冲突；
+    只有同一作者同一作品的多个 Document 同时被引用时才需要声明版本差异。
+    """
+    by_work: dict[tuple[str, str], set[str]] = {}
+    for claim in answer.claims:
+        for span_id in claim.evidence_span_ids:
+            item = whitelist.get(span_id)
+            if item is None or not item.document_id:
+                continue
+            by_work.setdefault((item.author_key, item.work_title), set()).add(item.document_id)
+    conflicted: set[str] = set()
+    for document_ids in by_work.values():
+        if len(document_ids) > 1:
+            conflicted.update(document_ids)
+    return sorted(conflicted)
+
+
 def _validate_claim(
     claim: Claim,
     index: int,
@@ -440,6 +467,24 @@ def validate_answer(
             discussion_mode=discussion_mode,
         )
     )
+
+    # 跨版本（spec 8.5 / 11.4）：引用了不同 Document 的 Span 时，必须在
+    # unresolved_issues 中显式声明版本差异；否则视为「版本冲突未处理」。
+    referenced_documents = _referenced_document_ids(answer, whitelist)
+    if len(referenced_documents) > 1:
+        marker = _version_difference_marker(referenced_documents)
+        declared = " ".join(answer.unresolved_issues)
+        if marker not in declared:
+            errors.append(
+                ValidationError(
+                    code="version_conflict",
+                    message=(
+                        "回答引用了不同版本的原文，必须在 unresolved_issues 中说明版本差异"
+                        f"（{marker}）。"
+                    ),
+                    fixable=True,
+                )
+            )
 
     # 只有 open_question（例如 Socratic hint_level=0 的诊断问题）不要求引用证据；
     # 其余 answered 回答必须至少有一条 Claim 引用证据。

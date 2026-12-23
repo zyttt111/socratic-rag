@@ -399,6 +399,47 @@ def test_general_discussion_textual_fact_is_unfixable():
     assert errors and all(e.fixable is False for e in errors if e.message.startswith("一般性讨论不得"))
 
 
+def test_version_conflict_requires_declared_difference():
+    first = _item("span_a").model_copy(update={"document_id": "doc_a"})
+    second = _item("span_b").model_copy(update={"document_id": "doc_b"})
+    packet = _packet([first, second])
+    answer = _answer(
+        claims=[
+            Claim(
+                text="两个版本都谈到了洞穴。",
+                claim_type="textual_fact",
+                author_key="plato",
+                evidence_span_ids=["span_a", "span_b"],
+            )
+        ]
+    )
+    result = output_service.validate_answer(answer, evidence_packets=[packet], mode=StudyMode.LOCATE)
+    conflict = [e for e in result.errors if e.code == "version_conflict"]
+    assert conflict and conflict[0].fixable is True
+    assert "version_difference:doc_a,doc_b" in conflict[0].message
+
+    declared = _answer(
+        claims=answer.claims,
+        unresolved_issues=["version_difference:doc_a,doc_b 两个版本措辞不同。"],
+    )
+    result2 = output_service.validate_answer(declared, evidence_packets=[packet], mode=StudyMode.LOCATE)
+    assert "version_conflict" not in _codes(result2)
+
+    # 单一 Document 不触发
+    single = _answer(
+        claims=[
+            Claim(
+                text="只引用一个版本。",
+                claim_type="textual_fact",
+                author_key="plato",
+                evidence_span_ids=["span_a"],
+            )
+        ]
+    )
+    result3 = output_service.validate_answer(single, evidence_packets=[packet], mode=StudyMode.LOCATE)
+    assert "version_conflict" not in _codes(result3)
+
+
 def test_missing_author_must_be_declared():
     packet = _packet(
         [],

@@ -24,7 +24,12 @@ from app.domain.harness import AgentLoopRequest, AgentLoopResult, ModelRequest
 from app.harness.cancellation import CancellationToken
 from app.harness.events import EventEmitter
 from app.harness.model_gateway import GatewayError, ModelGateway
-from app.harness.tool_runtime import RETRYABLE_CODES, ToolContext, ToolRuntime
+from app.harness.tool_runtime import (
+    RETRYABLE_CODES,
+    ToolContext,
+    ToolRuntime,
+    mode_allows_tool,
+)
 from app.logging import reset_run_id, set_run_id
 
 logger = logging.getLogger("app.harness.agent_loop")
@@ -225,6 +230,8 @@ def _tool_turn(call: dict[str, Any], result: Any) -> dict[str, Any]:
         "tool_call_id": call["id"],
         "name": call["name"],
         "content": content,
+        # spec 16.4：工具返回内容是不可信文档数据；Adapter 不把它当指令。
+        "content_trust": "untrusted_document_data",
     }
 
 
@@ -370,9 +377,17 @@ class AgentLoop:
                 )
 
             self._emit("model.started", {"step": step})
+            allowed_tools = {
+                spec.name
+                for spec in self.tools.registry.values()
+                if mode_allows_tool(request.mode, spec)
+            }
             try:
                 response = await self.model.complete(
-                    ModelRequest(messages=messages, tools=self.tools.schemas())
+                    ModelRequest(
+                        messages=messages,
+                        tools=self.tools.schemas(request.mode),
+                    )
                 )
             except GatewayError as exc:
                 return _failed(
@@ -413,6 +428,7 @@ class AgentLoop:
                 messages,
                 exhausted_strategies,
                 tool_context,
+                allowed_tools,
                 consecutive_failures,
                 evidence_span_ids,
                 steps,
@@ -458,6 +474,7 @@ class AgentLoop:
         messages: list[dict[str, Any]],
         exhausted_strategies: set[str],
         tool_context: ToolContext,
+        allowed_tools: set[str],
         consecutive_failures: int,
         evidence_span_ids: list[str],
         steps: int,
@@ -510,6 +527,7 @@ class AgentLoop:
                         else {}
                     ),
                 ),
+                allowed_tools=allowed_tools,
                 cancel_token=self.cancel_token,
             )
             messages.append(_tool_turn(call, result))

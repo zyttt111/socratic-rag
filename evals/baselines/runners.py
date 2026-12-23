@@ -38,6 +38,9 @@ class CaseRunContext:
     span_text_by_span: dict[str, str] = field(default_factory=dict)
     work_id_by_book: dict[str, str] = field(default_factory=dict)
     edition_id_by_book: dict[str, str] = field(default_factory=dict)
+    # citation_validity 用的 Fixture 作品名与 edition_label（来自真实解析/落库）
+    fixture_titles: dict[str, str] = field(default_factory=dict)
+    fixture_edition_labels: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -401,6 +404,11 @@ async def run_full_system(
     outcome.evidence_group_authors = [
         str(g.get("author_key")) for g in groups if g.get("author_key")
     ]
+    outcome.group_coverages = {
+        str(g.get("author_key")): str(g.get("coverage") or "")
+        for g in groups
+        if g.get("author_key")
+    }
     outcome.missing_authors = list(final_payload.get("missing_authors") or [])
     outcome.discussion_mode = bool(final_payload.get("discussion_mode"))
     outcome.teaching = final_payload.get("teaching")

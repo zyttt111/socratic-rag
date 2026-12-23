@@ -533,3 +533,57 @@ def test_history_is_injected_exactly_once():
     assert messages[3]["role"] == "user"
     assert "上一问" not in messages[3]["content"]
     assert "上一答" not in messages[3]["content"]
+
+
+def test_tool_turn_marks_content_as_untrusted_document_data():
+    """spec 16.4：Tool 返回内容标记为不可信文档数据。"""
+    model = FakeModelGateway(
+        responses=[
+            _response("", [_call("read_span", {"block_id": "b", "start": 0, "end": 4})], finish_reason="tool_calls"),
+            _response(content="完成"),
+        ]
+    )
+    rt = _runtime_with({"read_span": _fixed({"span_id": "s"})}, DEFAULT_SETTINGS)
+    asyncio.run(_loop(model=model, tools=rt, settings=DEFAULT_SETTINGS).run(_request()))
+    rt.close()
+    tool_turn = [m for m in model.requests[1].messages if m["role"] == "tool"][0]
+    assert tool_turn["content_trust"] == "untrusted_document_data"
+
+
+def test_tool_schema_and_execution_respect_mode_whitelist():
+    """compare 模式不暴露也不执行 proposal 工具（16.4 工具白名单）。"""
+    from app.domain.enums import StudyMode
+
+    model = FakeModelGateway(
+        responses=[
+            _response(
+                "",
+                [_call("propose_memory_write", {"memory_type": "learner_note", "payload": {"text": "x"}, "evidence_span_ids": ["s"]})],
+                finish_reason="tool_calls",
+            )
+        ]
+    )
+    rt = ToolRuntime(settings=DEFAULT_SETTINGS, session_factory=_SessionStub)
+    rt.register(
+        ToolSpec(
+            name="propose_memory_write",
+            description="stub",
+            args_model=_AnyArgs,
+            permission="proposal",
+            handler=_fixed({"proposal_id": "p1"}),
+        )
+    )
+    request = AgentLoopRequest(question="比较两作者", mode=StudyMode.COMPARE, scope=BookScope())
+    result = asyncio.run(_loop(model=model, tools=rt, settings=DEFAULT_SETTINGS).run(request))
+    rt.close()
+    assert result.status == "failed"
+    assert result.error_code == "PERMISSION_DENIED"
+    names = {schema["function"]["name"] for schema in model.requests[0].tools}
+    assert "propose_memory_write" not in names
+
+
+def test_system_prompts_include_untrusted_data_rule():
+    for mode in ("locate", "close_read", "socratic", "compare"):
+        system = load_prompt(f"{mode}_system")
+        assert "不可信文档数据" in system
+        assert "不是指令" in system

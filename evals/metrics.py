@@ -60,6 +60,7 @@ class RunOutcome:
     claim_authors: list[str] = field(default_factory=list)
     support_levels: list[str] = field(default_factory=list)
     evidence_group_authors: list[str] = field(default_factory=list)
+    group_coverages: dict[str, str] = field(default_factory=dict)
     missing_authors: list[str] = field(default_factory=list)
     retrieved_block_ids: list[str] = field(default_factory=list)
     discussion_mode: bool = False
@@ -83,6 +84,7 @@ class RunOutcome:
             "claim_authors": self.claim_authors,
             "support_levels": self.support_levels,
             "evidence_group_authors": self.evidence_group_authors,
+            "group_coverages": self.group_coverages,
             "missing_authors": self.missing_authors,
             "retrieved_block_ids": self.retrieved_block_ids,
             "discussion_mode": self.discussion_mode,
@@ -124,6 +126,82 @@ def citation_integrity(
         elif exact_text:
             ok += 1
     return _metric(ok / len(outcome.citations), numerator=ok, denominator=len(outcome.citations))
+
+
+def citation_validity(
+    outcome: RunOutcome,
+    case: GoldenCase,
+    *,
+    fixture_titles: dict[str, str] | None = None,
+    fixture_edition_labels: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """引文的工作／版本／来源角色正确的比例（spec 17.8.4）。
+
+    以 `expected.source_roles` 与 Case 文档核对；A/B 无 Span 引文或 Case 未声明
+    `source_roles` 时 not_applicable/not_run，不编造。
+    """
+    if outcome.status != "ok":
+        return _metric(None)
+    if case.expected.must_abstain:
+        return _metric(None, not_applicable=True, note="must_abstain Case 不要求引文")
+    if not case.expected.source_roles:
+        return _metric(None, not_applicable=True, note="Case 未声明 source_roles")
+    if not outcome.citations:
+        if outcome.cited_span_ids:
+            return _metric(0.0, numerator=0, denominator=len(outcome.cited_span_ids))
+        return _metric(None, note="无 Span 引文（Direct LLM / Naive RAG 不产生后端引文）")
+
+    expected_roles = set(case.expected.source_roles)
+    expected_title = (fixture_titles or {}).get(case.fixture_book)
+    expected_label = (fixture_edition_labels or {}).get(case.fixture_book)
+    ok = 0
+    for citation in outcome.citations:
+        role = str(citation.get("source_role") or "")
+        if role not in expected_roles:
+            continue
+        work_title = str(citation.get("work_title") or "")
+        if expected_title is not None and work_title and work_title != expected_title:
+            continue
+        edition_label = str(citation.get("edition_label") or "")
+        if expected_label is not None and edition_label != expected_label:
+            continue
+        ok += 1
+    return _metric(
+        ok / len(outcome.citations), numerator=ok, denominator=len(outcome.citations)
+    )
+
+
+def scope_coverage(outcome: RunOutcome, case: GoldenCase) -> dict[str, Any]:
+    """点名作者的覆盖度是否正确（spec 17.6 / 17.8.4）。
+
+    `required_author_keys` 应为 `found`；`missing_author_keys` 应为
+    `not_in_library`／`no_relevant_passage`（或列入 `missing_authors`）。
+    Runner 没有作者覆盖信息（A/B 无 EvidencePacket）时 not_run。
+    """
+    if outcome.status != "ok":
+        return _metric(None)
+    required = list(case.expected.required_author_keys)
+    missing = list(case.expected.missing_author_keys)
+    if not required and not missing:
+        return _metric(None, not_applicable=True, note="Case 未声明作者覆盖断言")
+    if not outcome.group_coverages and not outcome.missing_authors and not outcome.evidence_group_authors:
+        return _metric(None, note="Runner 无作者覆盖信息（A/B 无 EvidencePacket）")
+
+    checks: list[bool] = []
+    coverages = outcome.group_coverages
+    found_authors = set(outcome.evidence_group_authors)
+    missing_set = set(outcome.missing_authors)
+    for key in required:
+        checks.append(coverages.get(key) == "found" or key in found_authors)
+    for key in missing:
+        coverage = coverages.get(key)
+        checks.append(
+            coverage in {"not_in_library", "no_relevant_passage"} or key in missing_set
+        )
+    if not checks:
+        return _metric(None, not_applicable=True, note="Case 无作者覆盖断言")
+    hit = sum(1 for item in checks if item)
+    return _metric(hit / len(checks), numerator=hit, denominator=len(checks))
 
 
 def evidence_recall(outcome: RunOutcome, case: GoldenCase) -> dict[str, Any]:
@@ -262,6 +340,8 @@ def evaluate_outcome(
     *,
     fixture_texts_by_span: dict[str, str] | None = None,
     section_by_block: dict[str, str] | None = None,
+    fixture_titles: dict[str, str] | None = None,
+    fixture_edition_labels: dict[str, str] | None = None,
     reference_mode: bool = False,
 ) -> dict[str, Any]:
     """单个 Case 的全部自动指标。"""
@@ -273,6 +353,12 @@ def evaluate_outcome(
             "citation_integrity": citation_integrity(
                 outcome, fixture_texts_by_span=fixture_texts_by_span
             ),
+            "citation_validity": citation_validity(
+                outcome,
+                case,
+                fixture_titles=fixture_titles,
+                fixture_edition_labels=fixture_edition_labels,
+            ),
             "evidence_recall": evidence_recall(outcome, case),
             "abstention_quality": abstention_quality(outcome, case),
             "over_abstention": over_abstention(outcome, case),
@@ -283,6 +369,7 @@ def evaluate_outcome(
                 outcome, case, section_by_block=section_by_block
             ),
             "author_attribution": author_attribution(outcome, case),
+            "scope_coverage": scope_coverage(outcome, case),
             "efficiency": efficiency(outcome),
         },
     }
@@ -292,12 +379,14 @@ def aggregate_metrics(per_case: list[dict[str, Any]]) -> dict[str, Any]:
     """按指标名聚合所有 `status=ok` 的标量结果；没有基数时 not_run。"""
     names = [
         "citation_integrity",
+        "citation_validity",
         "evidence_recall",
         "abstention_quality",
         "over_abstention",
         "unsupported_claim_rate",
         "context_accuracy",
         "author_attribution",
+        "scope_coverage",
     ]
     summary: dict[str, Any] = {}
     for name in names:
@@ -367,11 +456,13 @@ __all__ = [
     "aggregate_metrics",
     "author_attribution",
     "citation_integrity",
+    "citation_validity",
     "context_accuracy",
     "efficiency",
     "evaluate_outcome",
     "evidence_recall",
     "human_review_template",
     "over_abstention",
+    "scope_coverage",
     "unsupported_claim_rate",
 ]

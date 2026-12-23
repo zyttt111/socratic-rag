@@ -54,7 +54,7 @@ REPORT_TEMPLATE_KEYS = (
     "model_config",
     "embedding_config",
     "case_count",
-    "baselines",
+    "runners",
     "failed_cases",
     "known_deviations",
     "human_reviewer",
@@ -139,6 +139,7 @@ def _build_context() -> Any:  # noqa: ANN401
     """从当前临时库构造 CaseRunContext（Fixture 的确定性 ID 与文本）。"""
     from app.repository import db as repo_db
     from app.repository.models import Block, Document, Edition, Section
+    from app.services.citation_renderer import _edition_label
     from evals.baselines import CaseRunContext
 
     document_id_by_book: dict[str, str] = {}
@@ -149,6 +150,8 @@ def _build_context() -> Any:  # noqa: ANN401
     work_id_by_book: dict[str, str] = {}
     edition_id_by_book: dict[str, str] = {}
     span_text_by_span: dict[str, str] = {}
+    fixture_titles: dict[str, str] = {}
+    fixture_edition_labels: dict[str, str] = {}
 
     with repo_db.get_session_factory()() as session:
         for book in FIXTURE_BOOKS:
@@ -161,6 +164,12 @@ def _build_context() -> Any:  # noqa: ANN401
             assert edition is not None
             work_id_by_book[book] = edition.work_id
             edition_id_by_book[book] = edition.id
+            from app.repository.models import Work
+
+            work = session.get(Work, edition.work_id)
+            if work is not None:
+                fixture_titles[book] = work.title or ""
+            fixture_edition_labels[book] = _edition_label(edition)
             blocks = (
                 session.query(Block)
                 .filter(Block.document_id == document.id)
@@ -197,6 +206,8 @@ def _build_context() -> Any:  # noqa: ANN401
         span_text_by_span=span_text_by_span,
         work_id_by_book=work_id_by_book,
         edition_id_by_book=edition_id_by_book,
+        fixture_titles=fixture_titles,
+        fixture_edition_labels=fixture_edition_labels,
     )
 
 
@@ -239,6 +250,8 @@ def _summarize_runner(
                 case,
                 fixture_texts_by_span=_texts_by_span_all(ctx),
                 section_by_block=_section_by_block(ctx),
+                fixture_titles=dict(getattr(ctx, "fixture_titles", {}) or {}),
+                fixture_edition_labels=dict(getattr(ctx, "fixture_edition_labels", {}) or {}),
                 reference_mode=reference_mode,
             )
         )
@@ -288,7 +301,7 @@ def build_report(
         "embedding_config": embedding_config,
         "case_count": len(cases),
         "case_categories": _count_categories(cases),
-        "baselines": runner_summaries,
+        "runners": runner_summaries,
         "failed_cases": failed,
         "known_deviations": [],
         "human_reviewer": None,
@@ -331,12 +344,12 @@ def _md_report(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append("## 三组结果")
     lines.append("")
-    lines.append("| Runner | run_status | citation_integrity | evidence_recall | abstention_quality | over_abstention | unsupported_claim_rate | context_accuracy | author_attribution |")
-    lines.append("|---|---|---|---|---|---|---|---|---|")
+    lines.append("| Runner | run_status | citation_integrity | citation_validity | evidence_recall | abstention_quality | over_abstention | unsupported_claim_rate | context_accuracy | author_attribution | scope_coverage |")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for name in ("direct_llm", "naive_rag", "full_system"):
-        summary = report["baselines"].get(name)
+        summary = report["runners"].get(name)
         if summary is None:
-            lines.append(f"| {name} | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run |")
+            lines.append(f"| {name} | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run |")
             continue
         metrics = summary["metrics"]
         def _cell(metric_map: dict[str, Any], key: str) -> str:
@@ -346,8 +359,10 @@ def _md_report(report: dict[str, Any]) -> str:
             return item.get("status", "not_run")
         lines.append(
             f"| {name} | {summary['run_status']} | {_cell(metrics, 'citation_integrity')} | "
+            f"{_cell(metrics, 'citation_validity')} | "
             f"{_cell(metrics, 'evidence_recall')} | {_cell(metrics, 'abstention_quality')} | {_cell(metrics, 'over_abstention')} | "
-            f"{_cell(metrics, 'unsupported_claim_rate')} | {_cell(metrics, 'context_accuracy')} | {_cell(metrics, 'author_attribution')} |"
+            f"{_cell(metrics, 'unsupported_claim_rate')} | {_cell(metrics, 'context_accuracy')} | {_cell(metrics, 'author_attribution')} | "
+            f"{_cell(metrics, 'scope_coverage')} |"
         )
     lines.append("")
     lines.append("## 失败 Case")
@@ -574,7 +589,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         f"评测完成：run_status={report_data['run_status']}，"
         f"case_count={report_data['case_count']}，commit={report_data['code_commit']}"
     )
-    for name, summary in report_data["baselines"].items():
+    for name, summary in report_data["runners"].items():
         print(f"  {name}: {summary['run_status']}")
     return 0
 

@@ -222,6 +222,114 @@ def test_evidence_recall_abstention_and_author_attribution():
     assert metric["value"] == 1.0
 
 
+def test_citation_validity_checks_role_title_and_edition_label():
+    from evals.metrics import citation_validity
+
+    locate = _case_by_id("locate_001")
+    good = RunOutcome(
+        runner="full_system",
+        case_id=locate.id,
+        status="ok",
+        answer_status="answered",
+        citations=[
+            {
+                "span_id": "span_x",
+                "source_role": "primary_text",
+                "work_title": "Selections from The Republic of Plato (Jowett translation)",
+                "edition_label": "translated by Benjamin Jowett",
+            }
+        ],
+    )
+    metric = citation_validity(
+        good,
+        locate,
+        fixture_titles={"plato_republic": "Selections from The Republic of Plato (Jowett translation)"},
+        fixture_edition_labels={"plato_republic": "translated by Benjamin Jowett"},
+    )
+    assert metric["status"] == "ok"
+    assert metric["value"] == 1.0
+
+    # 来源角色错误：译者注当作正文 → 0
+    wrong_role = RunOutcome(
+        runner="full_system",
+        case_id=locate.id,
+        status="ok",
+        citations=[
+            {
+                "span_id": "span_x",
+                "source_role": "translator_note",
+                "work_title": "Selections from The Republic of Plato (Jowett translation)",
+                "edition_label": "translated by Benjamin Jowett",
+            }
+        ],
+    )
+    assert citation_validity(wrong_role, locate)["value"] == 0.0
+
+    # 版本标签不一致 → 0
+    wrong_label = RunOutcome(
+        runner="full_system",
+        case_id=locate.id,
+        status="ok",
+        citations=[
+            {
+                "span_id": "span_x",
+                "source_role": "primary_text",
+                "work_title": "Selections from The Republic of Plato (Jowett translation)",
+                "edition_label": "另一版本",
+            }
+        ],
+    )
+    assert (
+        citation_validity(
+            wrong_label,
+            locate,
+            fixture_edition_labels={"plato_republic": "translated by Benjamin Jowett"},
+        )["value"]
+        == 0.0
+    )
+
+    # A/B 无 Span 引文 → not_run
+    empty = RunOutcome(runner="direct_llm", case_id=locate.id, status="ok", text="回答")
+    assert citation_validity(empty, locate)["status"] == "not_run"
+    # must_abstain Case 不要求引文 → not_applicable
+    no_ev = _case_by_id("no_evidence_001")
+    assert citation_validity(good, no_ev)["status"] == "not_applicable"
+
+
+def test_scope_coverage_checks_required_and_missing_authors():
+    from evals.metrics import scope_coverage
+
+    compare = _case_by_id("compare_002")
+    outcome = RunOutcome(
+        runner="full_system",
+        case_id=compare.id,
+        status="ok",
+        evidence_group_authors=["plato", "庄周"],
+        group_coverages={"plato": "found", "庄周": "found", "aristotle": "not_in_library"},
+        missing_authors=["aristotle"],
+    )
+    metric = scope_coverage(outcome, compare)
+    assert metric["status"] == "ok"
+    assert metric["value"] == 1.0
+    assert metric["numerator"] == 3 and metric["denominator"] == 3
+
+    wrong = RunOutcome(
+        runner="full_system",
+        case_id=compare.id,
+        status="ok",
+        evidence_group_authors=["plato"],
+        group_coverages={"plato": "found", "aristotle": "found"},
+        missing_authors=[],
+    )
+    assert scope_coverage(wrong, compare)["value"] < 1.0
+    # A/B 无作者覆盖信息 → not_run
+    plain = RunOutcome(runner="direct_llm", case_id=compare.id, status="ok", text="回答")
+    assert scope_coverage(plain, compare)["status"] == "not_run"
+    # 无作者断言的 Case → not_applicable
+    discussion = _case_by_id("discussion_001")
+    assert scope_coverage(outcome, discussion)["status"] == "not_applicable"
+
+
 def test_aggregate_metrics_marks_not_run_without_data():
     summary = aggregate_metrics(
         [
@@ -229,12 +337,14 @@ def test_aggregate_metrics_marks_not_run_without_data():
                 "case_id": "x",
                 "metrics": {
                     "citation_integrity": {"status": "not_run"},
+                    "citation_validity": {"status": "not_run"},
                     "evidence_recall": {"status": "not_run"},
                     "abstention_quality": {"status": "not_run"},
                     "over_abstention": {"status": "not_run"},
                     "unsupported_claim_rate": {"status": "not_run"},
                     "context_accuracy": {"status": "not_run"},
                     "author_attribution": {"status": "not_run"},
+                    "scope_coverage": {"status": "not_run"},
                     "efficiency": {"status": "not_run"},
                 },
             }
@@ -259,11 +369,11 @@ def test_run_eval_fake_writes_framework_only_report(tmp_path: Path):
     assert set(report["fixture_hashes"]) == set(FIXTURES)
     assert report["fixture_hashes"]["plato_republic"]
     for name in ("direct_llm", "naive_rag", "full_system"):
-        summary = report["baselines"][name]
+        summary = report["runners"][name]
         assert summary["run_status"] == "framework_only"
         assert summary["outcome_count"] == report["case_count"]
     # 框架自检不产生真实指标数字
-    metrics = report["baselines"]["full_system"]["metrics"]
+    metrics = report["runners"]["full_system"]["metrics"]
     assert metrics["citation_integrity"]["status"] == "not_run"
 
     json_files = list(tmp_path.glob("eval_*.json"))
@@ -293,7 +403,7 @@ def test_run_eval_configured_without_provider_is_not_run(monkeypatch, tmp_path: 
     finally:
         get_settings.cache_clear()
     assert report["run_status"] == "not_run"
-    for summary in report["baselines"].values():
+    for summary in report["runners"].values():
         assert summary["run_status"] == "not_run"
         assert all(
             m.get("status") == "not_run" for m in summary["metrics"].values()
