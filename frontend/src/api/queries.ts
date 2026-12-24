@@ -286,11 +286,40 @@ export function useNotes(documentId: string) {
   });
 }
 
+/** EX5（M20）：/notes 页的筛选查询，参数直接对应 GET /notes。 */
+export interface NoteListFilters {
+  document_id?: string;
+  work_id?: string;
+  section_id?: string;
+  status?: string;
+  note_type?: string;
+  origin?: string;
+}
+
+export function useNotesList(filters: NoteListFilters = {}, enabled = true) {
+  return useQuery({
+    queryKey: ["notes", "list", filters] as const,
+    queryFn: async () =>
+      (await api.get<{ items: Note[]; total: number }>("/notes", {
+        document_id: filters.document_id,
+        work_id: filters.work_id,
+        section_id: filters.section_id,
+        status: filters.status,
+        note_type: filters.note_type,
+        origin: filters.origin,
+      })) ?? { items: [], total: 0 },
+    enabled,
+  });
+}
+
 export function useCreateNote(documentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: NoteInput) => api.post<Note>("/notes", input),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) });
+      void queryClient.invalidateQueries({ queryKey: ["notes", "list"] });
+    },
   });
 }
 
@@ -301,7 +330,10 @@ export function useUpdateNote(documentId: string) {
       const { noteId, ...patch } = input;
       return api.patch<Note>(`/notes/${noteId}`, patch);
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) });
+      void queryClient.invalidateQueries({ queryKey: ["notes", "list"] });
+    },
   });
 }
 
@@ -309,7 +341,10 @@ export function useArchiveNote(documentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (noteId: string) => api.delete<{ note_id: string; purged: boolean }>(`/notes/${noteId}`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) });
+      void queryClient.invalidateQueries({ queryKey: ["notes", "list"] });
+    },
   });
 }
 
@@ -318,7 +353,10 @@ export function usePurgeNote(documentId: string) {
   return useMutation({
     mutationFn: (noteId: string) =>
       api.delete<{ note_id: string; purged: boolean }>(`/notes/${noteId}`, { purge: true }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notes(documentId) });
+      void queryClient.invalidateQueries({ queryKey: ["notes", "list"] });
+    },
   });
 }
 

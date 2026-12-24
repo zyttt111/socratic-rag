@@ -146,6 +146,7 @@ describe("M15 记忆与概念页面", () => {
   it("/memories 页面列出记忆并支持撤销", async () => {
     let revoked = false;
     const routes: Route[] = [
+      { method: "GET", path: "/api/v1/works", handler: () => ({ items: [], next_cursor: null }) },
       {
         method: "GET",
         path: "/api/v1/memories",
@@ -170,6 +171,7 @@ describe("M15 记忆与概念页面", () => {
 
   it("/concepts 页面展示概念卡、复述与未决问题", async () => {
     const routes: Route[] = [
+      { method: "GET", path: "/api/v1/works", handler: () => ({ items: [], next_cursor: null }) },
       {
         method: "GET",
         path: "/api/v1/concepts",

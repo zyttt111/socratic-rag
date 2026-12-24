@@ -59,7 +59,9 @@
 | LangGraph Study Graph 与 Checkpoint | 可用（`STUDY_GRAPH_ENABLED=true` 切换） | 节点编排、中断与恢复、checkpoint、graph trace、repair ≤2 |
 | 结构化回答校验与引文渲染 | 可用 | `StudyAnswer` / `Claim` 白名单校验、CitationRenderer、支持度徽章 |
 | 教学模式（`locate` / `close_read` / `socratic` / `compare`） | 可用 | 四套 prompt、Socratic hint_level 0–4 与显式退出、Close Read 不续编、compare 分作者与缺失作者 |
-| 记忆与概念卡 | 可用 | 提案 → 批准/编辑后批准/拒绝/取消 → `active`；修订保留历史（`superseded`）、撤销不再召回；按 Work 过滤召回；笔记「提升为记忆」；概念卡 AI 摘要与用户复述分字段；导出带 `schema_version`；`get_learner_memory` / `propose_memory_write` 工具；`/memories`、`/concepts` 页面与阅读页记忆面板 |
+| 记忆与概念卡 | 可用 | 提案 → 批准/编辑后批准/拒绝/取消 → `active`；修订保留历史（`superseded`）、撤销不再召回；按 Work 过滤召回；笔记「提升为记忆」；概念卡 AI 摘要与用户复述分字段；`get_learner_memory` / `propose_memory_write` 工具；`/memories`（作品下拉、`concept_id`/含全局筛选、JSON/Markdown 导出与历史开关）、`/concepts`（作品筛选、出现位置展开并跳转阅读器）与阅读页记忆面板 |
+| 笔记管理（EX5） | 可用 | `/notes` 页按书/章节/类型/来源/状态筛选（URL 持久化）、编辑、归档、彻底删除二次确认、`source_stale` 分组、提升为记忆；笔记仍只保存在本机 |
+| 数据导出 | 可用 | `GET /api/v1/export`（`format=json` 或 `format=markdown`，`include_history`）带 `schema_version` 与非敏感 `settings`；AI 摘要/用户复述、AI 笔记/用户笔记分层；不含原书文件、源文件路径与密钥；`scripts/export_data.py` 支持 `--format`、`--include-history`、`--output` |
 | MOBI 转换 | 可用（需配置 Calibre） | 非 DRM MOBI/PalmDOC 上传后经 Calibre 转换（参数数组、超时、取消、进程组终止）复用 EPUB Importer；`conversion_chain` 记录转换器版本；无 Calibre 返回 `CONVERTER_UNAVAILABLE`，DRM 明确拒绝；真实 Calibre 联调 `not_run` |
 | 评测黄金集 | 计划 | `evals/` 目录已预留 |
 

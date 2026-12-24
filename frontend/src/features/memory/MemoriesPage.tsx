@@ -5,6 +5,7 @@ import {
   useMemories,
   useReviseMemory,
   useRevokeMemory,
+  useWorks,
 } from "../../api/queries";
 import type { Memory } from "../../api/types";
 import {
@@ -13,17 +14,32 @@ import {
   memorySummary,
 } from "./MemoryPanel";
 
-/** 记忆管理页（M15 最小页，spec 15.1）：过滤、修订、撤销、导出入口。 */
+/** 记忆管理页（M15 最小页，M20 扩展）：作品下拉、更细筛选、修订、撤销、JSON／Markdown 导出。 */
 export default function MemoriesPage() {
   const [status, setStatus] = useState("active");
   const [memoryType, setMemoryType] = useState("");
   const [workId, setWorkId] = useState("");
+  const [conceptId, setConceptId] = useState("");
+  const [includeGlobal, setIncludeGlobal] = useState(false);
+  const [includeHistory, setIncludeHistory] = useState(false);
+  const worksQuery = useWorks();
+  const works = worksQuery.data?.works ?? [];
   const memories = useMemories({
     status: status || undefined,
     memory_type: memoryType || undefined,
     work_id: workId || undefined,
+    concept_id: conceptId || undefined,
+    include_global: includeGlobal || undefined,
   });
   const items = memories.data?.items ?? [];
+  const exportParams = new URLSearchParams();
+  if (includeHistory) {
+    exportParams.set("include_history", "true");
+  }
+  const exportQuery = exportParams.toString();
+  const jsonHref = `/api/v1/export?format=json${exportQuery ? `&${exportQuery}` : ""}`;
+  const markdownHref = `/api/v1/export?format=markdown${exportQuery ? `&${exportQuery}` : ""}`;
+
   return (
     <main className="page memory-page">
       <h1>记忆管理</h1>
@@ -48,12 +64,49 @@ export default function MemoriesPage() {
         </label>
         <label>
           作品
-          <input value={workId} onChange={(event) => setWorkId(event.target.value)} placeholder="work_id（可空）" />
+          <select value={workId} onChange={(event) => setWorkId(event.target.value)}>
+            <option value="">全部作品</option>
+            {works.map((work) => (
+              <option key={work.id} value={work.id}>
+                {work.title}
+              </option>
+            ))}
+          </select>
         </label>
-        <a className="button" href="/api/v1/export" target="_blank" rel="noreferrer">
+        <label>
+          概念
+          <input
+            value={conceptId}
+            onChange={(event) => setConceptId(event.target.value)}
+            placeholder="concept_id（可空）"
+          />
+        </label>
+        <label className="memory-check">
+          <input
+            type="checkbox"
+            checked={includeGlobal}
+            onChange={(event) => setIncludeGlobal(event.target.checked)}
+          />
+          含全局记忆
+        </label>
+        <label className="memory-check">
+          <input
+            type="checkbox"
+            checked={includeHistory}
+            onChange={(event) => setIncludeHistory(event.target.checked)}
+          />
+          导出包含历史版本与提案
+        </label>
+        <a className="button" href={jsonHref} target="_blank" rel="noreferrer">
           导出 JSON
         </a>
+        <a className="button" href={markdownHref} target="_blank" rel="noreferrer">
+          导出 Markdown
+        </a>
       </div>
+      <p className="muted">
+        导出带 schema_version，不包含原书文件、源文件路径与密钥；AI 摘要与我的复述分开。
+      </p>
       {memories.isError ? <p className="error" role="alert">{errorText(memories.error)}</p> : null}
       {items.length === 0 ? (
         <p className="muted">没有符合条件的记忆。</p>

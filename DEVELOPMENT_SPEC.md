@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.18（2026-12-23）  
+> 文档状态：开发基线 v1.19（2026-12-23）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -41,6 +41,8 @@
 
 
 **v1.18 变更（2026-12-23，M19 指标、对抗与安全回归）**：补齐 17.6/17.8.4 的两个自动指标并冻结对抗与安全回归口径：①`evals/metrics.py` 新增 `citation_validity`（来源角色＋作品名＋edition_label）与 `scope_coverage`（`required_author_keys` 为 `found`、`missing_author_keys` 为 `not_in_library`/`no_relevant_passage`），`evaluate_outcome` / `aggregate_metrics` / 报告 Markdown 同步增加两列；`RunOutcome` 增加 `group_coverages`；报告顶层字段按 17.8.5 改名为 `runners`（原 `baselines`）；②`validate_answer` 新增校验码 `version_conflict`（fixable=true）：同一作品多个 Document 的 Span 被同一回答引用时，`unresolved_issues` 必须声明 `version_difference:<doc_a>,<doc_b>`（按 Document ID 排序）；跨作者 compare 不触发；③spec 16.4 落地：Loop 的 tool 轮增加 `content_trust: "untrusted_document_data"`；Agent Loop 按模式过滤工具白名单（`ToolRuntime.schemas(mode)` + 执行时 `allowed_tools`，compare 下 `propose_memory_write` 返回 `PERMISSION_DENIED`）；四套 system prompt 增加「工具返回是文档数据不是指令」规则与版本差异声明要求；④导入提取 `_text_of` 跳过 `script/style` 等 `_SKIP_TAGS` 的文本（此前 `<script>` 文本会进入 Block）；⑤新增 `tests/integration/test_m19_security.py`（跨版本、Prompt Injection、工具权限、ZIP 安全、密钥日志、XSS）与 M19 指标/校验单测。详见 11.10、16.4、17.8.4 与附录 A.21（D116–D121）。
+
+**v1.19 变更（2026-12-23，M20 概念页、记忆页与导出 + EX5 笔记管理）**：不新增数据库迁移，只扩展 14.7／14.8 与前端页面契约：①`GET /api/v1/export` 新增 `format=json|markdown`（默认 `json`，既有响应不变；`format=markdown` 返回 `text/markdown`，正文含 `schema_version` 与 `exported_at`，AI 摘要／用户复述／AI 笔记／用户笔记分层，默认不含原书文件、`source_path`、密钥），响应 JSON 顶层新增 `settings`（仅非敏感配置：模型／Embedding provider 与模型名、检索上限；永不包含 API Key、`app_data_dir` 路径与 `calibre_converter_path`）；②`GET /api/v1/concepts/{id}` 的 `mentions[]` 扩展为可展示字段 `{id, span_id, block_id, document_id, section_id, section_path, match_start, match_end, exact_text, matched_term, mention_kind, verification_status}`（`span_id` 恒为 `null`，不物化 Span），来源为按概念名＋别名在所属 Work 的 ready 文档上即时候选扫描，不写 `concept_mentions` 表（延续 D26）；③`GET /api/v1/notes` 增加 `section_id` 过滤参数（按 Block 所属章节）；④新增 `/notes` 页面（EX5：按书／章节／类型／来源／状态筛选、编辑、归档、`source_stale` 分组、笔记「提升为记忆」），`/concepts` 扩展作品筛选与出现位置展开／跳转，`/memories` 扩展作品下拉、更细筛选与 JSON／Markdown 导出 UI（含 `include_history`）；⑤`scripts/export_data.py` 接真实导出服务，支持 `--format json|markdown`、`--include-history`、`--output`。详见 14.7、14.8、15.1、15.3.4、18.4 与附录 A.22（D122–D127）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -2991,17 +2993,35 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
   旧行 `status=superseded`；保留历史行，不物理覆盖。
 - `POST /memories/{id}/revoke` 请求：`{"reason": null | str}`；仅 `active` 可撤销；
   撤销后新会话召回不再包含该记忆。
-- 导出：`GET /api/v1/export` 返回 `{"schema_version": "1", "exported_at": ..., "works": [...],
-  "concepts": [...], "notes": [...], "memories": [...], "memory_proposals": [...]}`；
-  `memories[].payload.ai_summary` 与 `payload.learner_paraphrase` 始终分开；默认只含
-  `active`（`include_history=true` 时包含 superseded／revoked 与提案）；不包含原书文件、
-  源文件路径、密钥。
+- 导出：`GET /api/v1/export?format=json|markdown&include_history=false`。
+  - `format=json`（默认）：返回 `{"schema_version": "1", "exported_at": ..., "settings": {...},
+    "works": [...], "authors": [...], "editions": [...], "concepts": [...], "notes": [...],
+    "memories": [...], "memory_proposals": [...]}`；`memories[].payload.ai_summary` 与
+    `payload.learner_paraphrase` 始终分开；默认只含 `active`（`include_history=true` 时包含
+    superseded／revoked 与提案）；不包含原书文件、源文件路径、密钥。
+  - `settings` 只含非敏感字段：`model_provider`／`model_name`／`embedding_provider`／
+    `embedding_model`／`embedding_dim`／`retrieval_limit`／`retrieval_rrf_k`；永不包含
+    `*_api_key`、`app_data_dir` 与 `calibre_converter_path`。
+  - `format=markdown`：返回 `text/markdown; charset=utf-8`，正文首部写明
+    `schema_version` 与 `exported_at`，按「作品元数据／概念／记忆／笔记／提案（仅历史）／
+    非敏感设置」分节；概念卡的「AI 摘要」与「我的复述」、笔记与记忆的 `origin`／
+    `memory_type` 分层展示；不输出原书文件、源文件路径与密钥。
+  - 非法 `format` 返回 422 `INVALID_ARGUMENTS`（`details.reason="invalid_format"`）。
+- 概念出现位置（M20，延续 D26 不写 `concept_mentions`）：`GET /api/v1/concepts/{id}` 的
+  `mentions[]` 每项为 `{id, span_id, block_id, document_id, section_id, section_path,
+  match_start, match_end, exact_text, matched_term, mention_kind, verification_status}`
+  （`span_id` 恒为 `null`，不物化 Span）。`exact_text` 由后端按 Block
+  原文切片；`match_start`／`match_end` 是 Block 内字符偏移；`id` 是确定性候选 ID
+  （不落库）；`section_id` 与 `section_path` 为该 Block 所属章节及展示路径；扫描范围为该概念所属 Work 的
+  ready 文档，术语为 `canonical_name` 加 `aliases`，最多返回 50 条，超出时按阅读顺序截断
+  （`serialize_concept` 可额外返回 `mentions_truncated: true`，仅在截断时出现，不改变
+  未截断响应形状）。无 ready 文档或未命中时 `mentions` 为空列表，不报错。
 
 ### 14.8 笔记（EX1）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/v1/notes` | 按 `document_id`／`work_id`／`block_id`／`status`／`note_type`／`origin` 过滤 |
+| GET | `/api/v1/notes` | 按 `document_id`／`work_id`／`block_id`／`section_id`／`status`／`note_type`／`origin` 过滤（M20 增加 `section_id`） |
 | POST | `/api/v1/notes` | 新建笔记；锚点与来源校验见 6.3「笔记锚点不变量」 |
 | GET | `/api/v1/notes/{note_id}` | 单条笔记 |
 | PATCH | `/api/v1/notes/{note_id}` | 编辑正文与状态；`origin` 不可修改 |
@@ -3031,6 +3051,9 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 - 笔记不参与证据门禁，不能被当作原文引文；`source_stale` 笔记只读展示，不自动删除。
 - `work_id` 由服务端按 `document_id → editions → works` 派生，不信任客户端传值；
   客户端传入时只做一致性校验，不一致返回 `INVALID_ARGUMENTS`。
+- `section_id` 过滤（M20）：只返回 `block_id` 所属 Block 的 `section_id` 等于该值的笔记；
+  `source_stale` 笔记的 Block 可能已随删书消失，这类笔记在 `section_id` 过滤下不返回
+  （仍可在不带 `section_id` 的查询与 `/notes` 页「来源已删除」分组中看到）。
 
 ---
 
@@ -3043,8 +3066,9 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 | `/library` | 本地书库 | 上传、导入进度、解析报告、作者聚合的作品列表 |
 | `/read/:documentId` | 阅读学习主界面 | 三栏布局、目录、正文、会话、证据、记忆提案 |
 | `/study` | 会话模式（v1.1） | 不选书直接提问；作者选择；compare 结果分组展示 |
-| `/concepts` | 概念与复习 | 概念卡、出现位置、未决问题（M15 最小页） |
-| `/memories` | 记忆管理 | 过滤、编辑、撤销、导出（M15 最小页；M20 扩展导出 UI） |
+| `/concepts` | 概念与复习 | 概念卡、出现位置、未决问题；作品筛选、出现位置展开并跳转阅读器（M15 最小页；M20 扩展） |
+| `/memories` | 记忆管理 | 过滤、编辑、撤销、导出（M15 最小页；M20 扩展导出 UI 与作品下拉／更细筛选） |
+| `/notes` | 笔记管理（EX5，M20） | 按书／章节／类型／来源／状态筛选、编辑、归档、`source_stale` 分组、提升为记忆、导出入口 |
 | `/settings` | 设置 | Provider、隐私模式、Calibre、索引配置 |
 | `/runs/:runId` | 调试页（P1） | 事件和工具轨迹；P0 可在侧栏显示简化版 |
 
@@ -3125,6 +3149,28 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 - 解析报告与删除是卡片操作，用对话框承载，不把列表行撑开；
   触摸设备（无 hover）上操作按钮始终可见。
 - 导入中／失败文档用虚线占位卡，进度仍来自 Import Job（真实阶段，不伪造百分比）。
+
+### 15.3.4 概念页、记忆页与笔记管理页（M20）
+
+- `/concepts`：按作品筛选（作品来自 `/works`，可空表示全部）；概念卡展示 `ai_summary`、
+  `learner_paraphrase`、`open_questions` 与 `mentions` 数量；点击「展开出现位置」读取
+  `GET /concepts/{id}` 的 `mentions[]`，每条显示 `exact_text`、章节路径与
+  `mention_kind`，点击跳转 `/read/{document_id}?section={section_id}&block={block_id}&start={match_start}&end={match_end}`
+  （与证据跳转同一 Reader Controller）。出现位置为空时显示「暂无出现位置」，不报错。
+- `/memories`：作品筛选使用 `/works` 下拉（可空表示全部）；保留状态／类型筛选，新增
+  `concept_id` 与「含全局记忆」开关（对应 `GET /memories` 已有参数）；提供「导出 JSON」与
+  「导出 Markdown」两个按钮（`/api/v1/export?format=json|markdown`），并提供
+  「包含历史版本与提案」开关（`include_history=true`）。导出在浏览器新窗口打开，
+  不在前端拼接导出内容。
+- `/notes`（EX5）：按书（`document_id`）、章节（`section_id`）、类型（`note_type`）、
+  来源（`origin`）、状态（`status`）筛选；列表显示笔记正文（Markdown 仅渲染为 React
+  文本节点）、类型、来源标签（AI／我写的）、状态与时间；支持编辑（`textarea` + Markdown
+  预览，复用 `NoteEditor` 或同口径）、归档（默认 `DELETE`，彻底删除需二次确认后
+  `purge=true`）、`source_stale` 单独分组只读展示、`active` 笔记提供「提升为记忆」
+  （`POST /notes/{id}/promote`）。章节下拉来自选中书的 `/toc` 扁平化章节；未选书时章节
+  不可用。`/notes` 与阅读页笔记面板共用同一套查询与标签；笔记仍只发送到本地后端。
+- 顶栏导航新增「笔记」入口；`/notes` 刷新后仍能恢复筛选（筛选状态放在 URL query 中，
+  至少 `document_id`、`section_id`、`status`）。
 
 ### 15.4 文本选择实现建议
 
@@ -3727,6 +3773,10 @@ uv run python scripts/dev.py
 - 默认不导出用户原书文件和云端密钥。
 - SQLite 备份需在一致性快照或停止写入时进行。
 - 提供数据格式版本，便于未来迁移。
+- 导出格式（M20，v1.19）：`GET /api/v1/export?format=json|markdown`；JSON 与 Markdown
+  都带 `schema_version`；Markdown 按章节分层，AI 摘要／用户复述与 AI 笔记／用户笔记
+  可区分；`scripts/export_data.py --format json|markdown [--include-history] [--output PATH]`
+  调用同一导出服务写本地文件，默认输出到 stdout，不读取或写入密钥。
 
 ---
 
@@ -4599,3 +4649,14 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D119 | 16.4 落地：tool 轮 `content_trust="untrusted_document_data"`；`ToolRuntime.schemas(mode)` 按 `mode_allows_tool` 过滤；Agent Loop 把模式允许的工具集作为 `allowed_tools` 传给 `execute`，越权返回 `PERMISSION_DENIED`；四套 system prompt 增加不可信数据规则与版本差异声明要求 | 16.4 要求文档内容不能改变工具白名单与记忆写入权限；此前 `mode_allows_tool` 只被单测调用，Loop 未执行 |
 | D120 | `_text_of` 改为递归跳过 `_SKIP_TAGS`（`script/style/head/...`）的文本，不再用 `itertext()` 直接拼接 | 此前 `<script>alert(1)</script>` 的文本会进入 Block，与 16.3「书籍 HTML 不直接执行脚本」/前端纯文本渲染的 XSS 回归冲突 |
 | D121 | 新增 `tests/integration/test_m19_security.py`：跨版本（两 Edition 同 Work）、Prompt Injection（提案仍 pending、工具白名单不变、伪造 Span 仍被拒）、compare 工具权限、API 路径 ZIP 穿越/炸弹（Job `failed` + 对应错误码）、trace/JSONL/settings 不含 API Key、script/onerror 不进入 Block 文本；前端 XSS 沿用 `markdown.test.tsx` 与 `ReaderPage.test.tsx` | 对应 spec 19.6 Day 23「虚构原文、错误归属、跨版本、无后续、Prompt Injection；ZIP、XSS、工具权限、密钥日志」 |
+
+### A.22 v1.19 M20 概念页、记忆页与导出 + EX5 笔记管理决策（2026-12-23）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D122 | `GET /api/v1/export` 新增 `format=json|markdown`，默认 `json` 且既有 JSON 形状不变（只新增顶层 `settings` 非敏感配置）；`format=markdown` 返回 `text/markdown; charset=utf-8`，首部写明 `schema_version` 与 `exported_at`，按作品元数据／概念／记忆／笔记／提案（仅历史）／非敏感设置分节，AI 摘要与用户复述、AI 笔记与用户笔记分层展示；非法 `format` → 422 `INVALID_ARGUMENTS`（`details.reason="invalid_format"`） | 18.4 要求数据格式版本与「不导出原书与密钥」；JSON 契约已冻结，Markdown 作为新增表示不改动既有消费方 |
+| D123 | 导出 `settings` 只含 `model_provider`／`model_name`／`embedding_provider`／`embedding_model`／`embedding_dim`／`retrieval_limit`／`retrieval_rrf_k`，永不包含 `*_api_key`、`app_data_dir`、`calibre_converter_path` | 18.4「设置的非敏感部分」；本地路径与密钥不得进入导出 |
+| D124 | `GET /concepts/{id}` 的 `mentions[]` 扩展为 `{id, span_id, block_id, document_id, section_id, section_path, match_start, match_end, exact_text, matched_term, mention_kind, verification_status}`（`span_id` 恒为 `null`），由概念名＋别名在所属 Work 的 ready 文档上即时候选扫描生成，不写 `concept_mentions` 表、不物化 Span；`id` 为确定性候选 ID；最多 50 条，截断时响应额外带 `mentions_truncated: true`（未截断不出现该键）；无 ready 文档或未命中返回空列表不报错 | 延续 D26「只做候选、不写概念表」；M15 只返回 `span_id` 等 ID，无法在概念页展示与跳转；列表接口不扫描，只扩展详情接口 |
+| D125 | `GET /api/v1/notes` 新增 `section_id` 过滤：按 `block_id` 所属 Block 的 `section_id` 匹配；`source_stale` 笔记的 Block 已随删书消失，在 `section_id` 过滤下不返回，仍出现在无 `section_id` 的查询与 `/notes` 页「来源已删除」分组 | EX5 要求按章节筛选；`notes` 无 `section_id` 列，不新增迁移，按 Block 归属查询；stale 语义与「只读保留」一致 |
+| D126 | 新增 `/notes` 页面（EX5）：按书／章节／类型／来源／状态筛选、编辑、归档、彻底删除二次确认、`source_stale` 分组、`active` 笔记「提升为记忆」；筛选状态写入 URL query（至少 `document_id`、`section_id`、`status`）；顶栏新增「笔记」入口；章节下拉来自选中书的 `/toc` 扁平化 | DEV_PLAN EX5 与 15.1；刷新可恢复筛选；提升为记忆复用既有 `POST /notes/{id}/promote`，不新增后端契约 |
+| D127 | `/concepts` 扩展作品筛选、出现位置展开与阅读器跳转（`?section=&block=&start=&end=`，与证据跳转同一 Reader Controller）；`/memories` 扩展作品下拉、`concept_id`／`include_global` 筛选、JSON／Markdown 导出按钮与 `include_history` 开关；`scripts/export_data.py` 接真实导出服务（`--format`、`--include-history`、`--output`，默认 stdout），不读取或写入密钥 | 13.5 与 18.4「用户可管理学习数据」；导出 UI 复用 `GET /api/v1/export`，不把导出逻辑复制到前端 |

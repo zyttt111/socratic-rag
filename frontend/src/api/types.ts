@@ -564,7 +564,15 @@ export interface MemoryProposal {
 
 export interface ConceptMentionRef {
   id: string;
-  span_id: string;
+  span_id: string | null;
+  block_id: string;
+  document_id: string;
+  section_id: string;
+  section_path: string[];
+  match_start: number;
+  match_end: number;
+  exact_text: string;
+  matched_term: string;
   mention_kind: string;
   verification_status: string;
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { errorText } from "../../api/client";
-import { useArchiveNote, useNotes, usePurgeNote } from "../../api/queries";
+import { useArchiveNote, useNotes, usePromoteNote, usePurgeNote } from "../../api/queries";
 import type { Note } from "../../api/types";
 import { useReaderStore } from "../reader/readerStore";
 import type { NoteDraft } from "../reader/readerStore";
@@ -47,8 +47,9 @@ function NoteItem({ note, onOpenAnchor, onEdit }: ItemProps) {
   const documentId = note.document_id;
   const archive = useArchiveNote(documentId);
   const purge = usePurgeNote(documentId);
+  const promote = usePromoteNote();
   const stale = note.status === "source_stale";
-  const actionError = archive.error ?? purge.error;
+  const actionError = archive.error ?? purge.error ?? promote.error;
 
   const confirmPurge = () => {
     if (window.confirm("彻底删除后无法恢复，原文引用也会一并消失。确定继续吗？")) {
@@ -104,6 +105,16 @@ function NoteItem({ note, onOpenAnchor, onEdit }: ItemProps) {
           <button type="button" className="danger" disabled={purge.isPending} onClick={confirmPurge}>
             彻底删除
           </button>
+          {note.status === "active" ? (
+            <button
+              type="button"
+              disabled={promote.isPending}
+              title="把这条笔记提升为长期记忆"
+              onClick={() => promote.mutate(note.id)}
+            >
+              提升为记忆
+            </button>
+          ) : null}
         </div>
       )}
       {actionError ? (

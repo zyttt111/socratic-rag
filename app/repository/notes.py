@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.enums import NoteOrigin, NoteStatus
-from app.repository.models import Note
+from app.repository.models import Block, Note
 
 
 def get_note(session: Session, note_id: str) -> Note | None:
@@ -22,6 +22,7 @@ def list_notes(
     document_id: str | None = None,
     work_id: str | None = None,
     block_id: str | None = None,
+    section_id: str | None = None,
     status: str | None = None,
     note_type: str | None = None,
     origin: str | None = None,
@@ -33,6 +34,12 @@ def list_notes(
         statement = statement.where(Note.work_id == work_id)
     if block_id:
         statement = statement.where(Note.block_id == block_id)
+    if section_id:
+        # M20（D125）：按 Block 所属章节过滤；source_stale 笔记的 Block 已删除，
+        # 自然不出现在章节过滤结果里。
+        statement = statement.where(
+            Note.block_id.in_(select(Block.id).where(Block.section_id == section_id))
+        )
     if status:
         statement = statement.where(Note.status == status)
     if note_type:

@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -240,7 +241,21 @@ def revoke_memory(
 
 @router.get("/export")
 def export_data(
+    format: str = "json",
     include_history: bool = False,
     session: Session = Depends(get_session),  # noqa: B008
 ):
-    return export_service.export_payload(session, include_history=include_history)
+    """导出学习数据（14.7、18.4、M20）：默认 JSON；`format=markdown` 返回分层 Markdown。"""
+    fmt = (format or "json").strip().lower()
+    if fmt not in export_service.SUPPORTED_EXPORT_FORMATS:
+        raise ServiceError(
+            "INVALID_ARGUMENTS",
+            f"不支持的导出格式：{format}",
+            422,
+            {"reason": "invalid_format", "format": format},
+        )
+    payload = export_service.export_payload(session, include_history=include_history)
+    if fmt == "markdown":
+        body = export_service.render_markdown(payload, include_history=include_history)
+        return Response(content=body, media_type="text/markdown; charset=utf-8")
+    return payload

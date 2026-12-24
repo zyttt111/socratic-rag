@@ -5,6 +5,7 @@ import { useCapabilities, useHealth } from "./api/queries";
 import ConceptsPage from "./features/memory/ConceptsPage";
 import MemoriesPage from "./features/memory/MemoriesPage";
 import LibraryPage from "./features/library/LibraryPage";
+import NotesPage from "./features/notes/NotesPage";
 import ReaderPage from "./features/reader/ReaderPage";
 import StudyPage from "./features/study/StudyPage";
 import { useReaderStore } from "./features/reader/readerStore";
@@ -29,6 +30,7 @@ export function AppRoutes() {
       <Route path="/study" element={<StudyPage />} />
       <Route path="/memories" element={<MemoriesPage />} />
       <Route path="/concepts" element={<ConceptsPage />} />
+      <Route path="/notes" element={<NotesPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );
@@ -88,6 +90,7 @@ export default function App() {
           <Link to="/study">对比</Link>
           <Link to="/memories">记忆</Link>
           <Link to="/concepts">概念</Link>
+          <Link to="/notes">笔记</Link>
         </nav>
       </header>
       <div className="app-main">

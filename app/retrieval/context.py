@@ -40,6 +40,7 @@ MAX_CHARS = 20_000
 DEFAULT_MAX_CHARS = 12_000
 MAX_ALIASES = 8
 MAX_MENTIONS = 10
+MAX_CONCEPT_MENTION_ROWS = 50  # 概念页出现位置（M20，D124）
 NOTE_LIMIT = 20
 MENTION_WINDOW = 16  # 定义/限定语境只在邻近文本内判断
 
@@ -451,6 +452,70 @@ def find_concept_mentions(
         truncated=truncated,
         notes=notes,
     )
+
+
+def concept_mention_occurrences(
+    session: Session,
+    *,
+    work_id: str,
+    concept: str,
+    aliases: Iterable[str] | None = None,
+    limit: int = MAX_CONCEPT_MENTION_ROWS,
+) -> tuple[list[dict], bool]:
+    """概念出现位置（M20，spec 14.7，D124）：按概念名＋别名扫描所属 Work 的 ready 文档。
+
+    只读、不写 `concept_mentions`、不物化 Span（延续 D26）；无 ready 文档或未命中返回空。
+    返回 `(rows, truncated)`；每行含 block／document／章节路径与 Block 内偏移。
+    """
+    from app.importers.base import short_digest
+
+    patterns = _compile_terms(concept, aliases or [])
+    documents = search_common.documents_for_scope(session, BookScope(work_ids=[work_id]))
+    rows: list[dict] = []
+    truncated = False
+    for document in documents:
+        blocks = list(
+            session.scalars(
+                select(Block)
+                .where(Block.document_id == document.id)
+                .order_by(Block.reading_order)
+            )
+        )
+        section_paths = _section_paths(session, document, blocks)
+        for block in blocks:
+            for pattern in patterns:
+                for match in pattern.finditer(block.text):
+                    if len(rows) >= limit:
+                        truncated = True
+                        break
+                    kind = _classify_mention(
+                        block.text, match.start(), match.end(), "any"
+                    )
+                    if kind is None:
+                        continue
+                    rows.append(
+                        {
+                            "id": f"mention_{short_digest(block.id, str(match.start()), str(match.end()))}",
+                            "span_id": None,
+                            "block_id": block.id,
+                            "document_id": document.id,
+                            "section_id": block.section_id,
+                            "section_path": section_paths.get(block.section_id, []),
+                            "match_start": match.start(),
+                            "match_end": match.end(),
+                            "exact_text": block.text[match.start() : match.end()],
+                            "matched_term": match.group(0),
+                            "mention_kind": kind,
+                            "verification_status": "candidate",
+                        }
+                    )
+                if truncated:
+                    break
+            if truncated:
+                break
+        if truncated:
+            break
+    return rows, truncated
 
 
 def _document_author_context(

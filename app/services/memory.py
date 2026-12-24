@@ -612,6 +612,8 @@ def serialize_memory(session: Session, row: Memory) -> dict[str, Any]:
 
 
 def serialize_concept(session: Session, row: Concept) -> dict[str, Any]:
+    from app.retrieval import context as context_service
+
     cards = memory_repo.list_memories(
         session,
         memory_type="concept_card",
@@ -629,8 +631,14 @@ def serialize_concept(session: Session, row: Concept) -> dict[str, Any]:
         for question in (memory.payload or {}).get("open_questions") or []:
             if question not in open_questions:
                 open_questions.append(question)
-    mentions = memory_repo.list_concept_mentions(session, row.id)
-    return {
+    # M20（D124）：出现位置按概念名＋别名即时候选扫描，不写 concept_mentions（D26）。
+    mentions, truncated = context_service.concept_mention_occurrences(
+        session,
+        work_id=row.work_id,
+        concept=row.canonical_name,
+        aliases=row.aliases or [],
+    )
+    result: dict[str, Any] = {
         "id": row.id,
         "work_id": row.work_id,
         "canonical_name": row.canonical_name,
@@ -638,16 +646,11 @@ def serialize_concept(session: Session, row: Concept) -> dict[str, Any]:
         "status": row.status,
         "cards": [serialize_memory(session, memory) for memory in related],
         "open_questions": open_questions,
-        "mentions": [
-            {
-                "id": mention.id,
-                "span_id": mention.span_id,
-                "mention_kind": mention.mention_kind,
-                "verification_status": mention.verification_status,
-            }
-            for mention in mentions
-        ],
+        "mentions": mentions,
     }
+    if truncated:
+        result["mentions_truncated"] = True
+    return result
 
 
 # ---------------------------------------------------------------------------
