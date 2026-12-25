@@ -41,6 +41,9 @@ import type {
   StudyRun,
   StudyRunCreated,
   StudySession,
+  StudyTrace,
+  DataSending,
+  SettingsView,
   TocNode,
   UploadResult,
   Work,
@@ -502,6 +505,46 @@ const concept: Record<keyof Concept, true> = {
   mentions: true,
 };
 
+const settings: Record<keyof SettingsView, true> = {
+  app_host: true,
+  app_port: true,
+  app_data_dir: true,
+  app_log_level: true,
+  calibre_configured: true,
+  calibre_converter_path: true,
+  model_provider: true,
+  model_name: true,
+  model_base_url: true,
+  model_api_key_configured: true,
+  embedding_provider: true,
+  embedding_model: true,
+  embedding_base_url: true,
+  embedding_api_key_configured: true,
+  embedding_dim: true,
+  embedding_batch_size: true,
+  agent_max_steps: true,
+  agent_max_tool_failures: true,
+  retrieval_limit: true,
+  retrieval_rrf_k: true,
+  study_graph_enabled: true,
+  data_sending_mode: true,
+  data_sending: true,
+};
+
+const dataSending: Record<keyof DataSending, true> = {
+  book_parsing: true,
+  index_storage: true,
+  llm: true,
+  embedding: true,
+  memory_and_export: true,
+};
+
+const studyTrace: Record<keyof StudyTrace, true> = {
+  run_id: true,
+  events: true,
+  graph_events: true,
+};
+
 const lists = {
   health,
   capabilities,
@@ -542,6 +585,9 @@ const lists = {
   memory,
   memoryProposal,
   concept,
+  settings,
+  dataSending,
+  studyTrace,
 };
 
 export const payloadKeys: Record<string, string[]> = Object.fromEntries(

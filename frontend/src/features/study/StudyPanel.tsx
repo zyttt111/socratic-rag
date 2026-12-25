@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { errorText } from "../../api/client";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../../api/queries";
 import type { StudyAnchorBody, StudyResumeBody } from "../../api/queries";
 import type {
+  BookScope,
   DocumentDetail,
   EvidenceItem,
   StudyAnswerBlock,
@@ -480,6 +481,62 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
     });
   }, [activeRunId, cancelRun]);
 
+  // M21：failed 终态按该 Run 的 request 在同一会话新建 Run（spec 15.6）。
+  const lastRunRequest = useMemo(() => {
+    const request = activeRunQuery.data?.request as
+      | {
+          query?: unknown;
+          mode?: unknown;
+          anchor?: StudyAnchorBody | null;
+          scope?: BookScope | null;
+          client_context?: Record<string, unknown> | null;
+        }
+      | null
+      | undefined;
+    if (!request || typeof request.query !== "string") {
+      return null;
+    }
+    return {
+      query: request.query,
+      mode: typeof request.mode === "string" ? request.mode : mode,
+      anchor: request.anchor ?? null,
+      scope: request.scope ?? null,
+      client_context: request.client_context ?? undefined,
+    };
+  }, [activeRunQuery.data?.request, mode]);
+
+  const onRetry = useCallback(() => {
+    if (!sessionId || !lastRunRequest) {
+      return;
+    }
+    setRunError(null);
+    setEvents([]);
+    setStreamError(false);
+    setPolledTerminal(null);
+    setInterrupt(null);
+    setInterruptError(null);
+    createRun.mutate(
+      {
+        session_id: sessionId,
+        query: lastRunRequest.query,
+        mode: lastRunRequest.mode,
+        anchor: lastRunRequest.anchor,
+        ...(lastRunRequest.scope ? { scope: lastRunRequest.scope } : {}),
+        ...(lastRunRequest.client_context
+          ? { client_context: lastRunRequest.client_context }
+          : {}),
+      },
+      {
+        onSuccess: (created) => {
+          if (created) {
+            setActiveRunId(created.run_id);
+          }
+        },
+        onError: (error) => setRunError(errorText(error)),
+      },
+    );
+  }, [sessionId, lastRunRequest, createRun]);
+
   const messages = messagesQuery.data ?? [];
   const runResults = activeRunId ? resultMessagesFor(messages, activeRunId) : [];
   const lastResult = runResults.length > 0 ? runResults[runResults.length - 1] : null;
@@ -602,6 +659,30 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
         ))}
       </ul>
 
+      {streamError && pending ? (
+        <div className="study-run-status" role="status">
+          <span>实时连接中断，正在轮询状态…</span>
+          <button type="button" className="button" onClick={() => setStreamError(false)}>
+            重新连接
+          </button>
+        </div>
+      ) : null}
+      {streamError && runQuery.error ? (
+        <p className="error" role="alert">
+          无法获取运行状态：{errorText(runQuery.error)}
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              void runQuery.refetch();
+              setStreamError(false);
+            }}
+          >
+            重试连接
+          </button>
+        </p>
+      ) : null}
+
       {pending ? (
         <div className="study-run-status" role="status">
           {cancelling ? <span>正在取消…</span> : <span>正在思考…</span>}
@@ -663,10 +744,25 @@ export function StudyPanel({ documentId, document, onOpenAnchor }: Props) {
         <div className={`study-run-status status-${aggregate.status}`} role="status">
           {aggregate.status === "cancelled" ? <span>已取消。</span> : null}
           {aggregate.status === "failed" ? (
-            <span>失败：{aggregate.errorCode ?? "未知错误"}</span>
+            <>
+              <span>失败：{aggregate.errorCode ?? "未知错误"}</span>
+              <button
+                type="button"
+                className="button"
+                disabled={!lastRunRequest || pending}
+                onClick={onRetry}
+              >
+                重试
+              </button>
+            </>
           ) : null}
           {aggregate.status === "completed" && runResults.length === 0 ? (
             <span>已完成。</span>
+          ) : null}
+          {activeRunId ? (
+            <Link className="link-button" to={`/runs/${activeRunId}`}>
+              查看轨迹
+            </Link>
           ) : null}
         </div>
       ) : null}

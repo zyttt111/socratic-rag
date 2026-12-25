@@ -44,6 +44,17 @@ class AppError(Exception):
         self.details = details or {}
 
 
+def _jsonable_errors(errors: list[dict]) -> list[dict]:
+    """Pydantic 校验错误的 ctx 可能含 ValueError 等不可 JSON 序列化对象（M21）。"""
+    cleaned: list[dict] = []
+    for error in errors:
+        item = {key: value for key, value in error.items() if key != "ctx"}
+        if "ctx" in error and isinstance(error["ctx"], dict):
+            item["ctx"] = {key: str(value) for key, value in error["ctx"].items()}
+        cleaned.append(item)
+    return cleaned
+
+
 def _error_response(request_id: str, code: str, message: str, status_code: int, details: dict | None = None) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
@@ -139,7 +150,7 @@ def create_app() -> FastAPI:
     async def validation_handler(request: Request, exc: RequestValidationError):  # noqa: ANN202
         return _error_response(
             request.state.request_id, "INVALID_ARGUMENTS", "请求参数不合法。", 422,
-            {"errors": exc.errors()},
+            {"errors": _jsonable_errors(exc.errors())},
         )
 
     @app.exception_handler(StarletteHTTPException)

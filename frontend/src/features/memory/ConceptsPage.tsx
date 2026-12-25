@@ -137,7 +137,9 @@ export default function ConceptsPage() {
         </label>
       </div>
       {concepts.isError ? <p className="error" role="alert">{errorText(concepts.error)}</p> : null}
-      {items.length === 0 ? (
+      {concepts.isPending ? (
+        <p className="muted">正在读取概念卡…</p>
+      ) : items.length === 0 ? (
         <p className="muted">还没有概念卡。批准概念卡提案后，概念会出现在这里。</p>
       ) : (
         <ul className="memory-list">

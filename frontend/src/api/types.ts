@@ -587,3 +587,74 @@ export interface Concept {
   open_questions: string[];
   mentions: ConceptMentionRef[];
 }
+
+/** M21：数据发送去向（spec 16.5 五键）；book_parsing / index_storage / memory_and_export 恒 local。 */
+export interface DataSending {
+  book_parsing: "local";
+  index_storage: "local";
+  llm: "local" | "cloud" | "not_configured";
+  embedding: "local" | "cloud" | "not_configured";
+  memory_and_export: "local";
+}
+
+/** M21：GET /api/v1/settings 响应（spec 14.2，v1.20）；密钥永不回显，只返回 *_configured。 */
+export interface SettingsView {
+  app_host: string;
+  app_port: number;
+  app_data_dir: string;
+  app_log_level: string;
+  calibre_configured: boolean;
+  calibre_converter_path: string;
+  model_provider: string | null;
+  model_name: string | null;
+  model_base_url: string;
+  model_api_key_configured: boolean;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  embedding_base_url: string;
+  embedding_api_key_configured: boolean;
+  embedding_dim: number;
+  embedding_batch_size: number;
+  agent_max_steps: number;
+  agent_max_tool_failures: number;
+  retrieval_limit: number;
+  retrieval_rrf_k: number;
+  study_graph_enabled: boolean;
+  data_sending_mode: string;
+  data_sending: DataSending;
+}
+
+/** M21：PUT /api/v1/settings 请求体；省略 = 不变，null = 删除本地覆盖，空串 = 覆盖为空。 */
+export interface SettingsUpdateInput {
+  calibre_converter_path: string | null;
+  model_provider: string | null;
+  model_name: string | null;
+  model_base_url: string | null;
+  model_api_key: string | null;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  embedding_base_url: string | null;
+  embedding_api_key: string | null;
+  embedding_dim: number | null;
+}
+
+/** M21：GET /study/runs/{id}/trace（合并 agent_events 与图节点事件）。 */
+export interface StudyTraceEvent {
+  sequence?: number;
+  event_type?: string;
+  payload?: Record<string, unknown>;
+  created_at?: string | null;
+  node?: string;
+  session_id?: string;
+  event?: string;
+  attempt?: number | null;
+  status?: string | null;
+  elapsed_ms?: number | null;
+  error_code?: string | null;
+}
+
+export interface StudyTrace {
+  run_id: string;
+  events: StudyTraceEvent[];
+  graph_events: StudyTraceEvent[];
+}

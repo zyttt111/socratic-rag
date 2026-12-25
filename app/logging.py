@@ -106,6 +106,12 @@ def _secrets_from_settings(settings: Settings) -> list[str]:
     return [s for s in (settings.model_api_key, settings.embedding_api_key) if s]
 
 
+def refresh_secrets(settings: Settings) -> None:
+    """M21：设置热更新后刷新脱敏密钥表；不重建 handler。"""
+    with _config_lock:
+        _configured_secrets[:] = _secrets_from_settings(settings)
+
+
 def _sanitize(value: Any, secrets: list[str]) -> Any:
     """递归清洗 extras：嵌套 dict/list 里的字符串同样要脱敏。"""
     if isinstance(value, str):

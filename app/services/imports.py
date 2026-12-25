@@ -86,6 +86,10 @@ class ImportService:
         self._lock, self._cancelled = _cancel_state_for(self._settings.database_url)
         self._report_persist_ms = 0
 
+    def update_settings(self, settings: Settings) -> None:
+        """M21：设置热更新后替换持有的 settings（后续 Job 使用新配置）。"""
+        self._settings = settings
+
     # ------------------------------------------------------------------ 生命周期
 
     def recover_interrupted(self) -> int:

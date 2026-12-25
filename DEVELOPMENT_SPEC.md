@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.19（2026-12-23）  
+> 文档状态：开发基线 v1.20（2026-12-24）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -43,6 +43,8 @@
 **v1.18 变更（2026-12-23，M19 指标、对抗与安全回归）**：补齐 17.6/17.8.4 的两个自动指标并冻结对抗与安全回归口径：①`evals/metrics.py` 新增 `citation_validity`（来源角色＋作品名＋edition_label）与 `scope_coverage`（`required_author_keys` 为 `found`、`missing_author_keys` 为 `not_in_library`/`no_relevant_passage`），`evaluate_outcome` / `aggregate_metrics` / 报告 Markdown 同步增加两列；`RunOutcome` 增加 `group_coverages`；报告顶层字段按 17.8.5 改名为 `runners`（原 `baselines`）；②`validate_answer` 新增校验码 `version_conflict`（fixable=true）：同一作品多个 Document 的 Span 被同一回答引用时，`unresolved_issues` 必须声明 `version_difference:<doc_a>,<doc_b>`（按 Document ID 排序）；跨作者 compare 不触发；③spec 16.4 落地：Loop 的 tool 轮增加 `content_trust: "untrusted_document_data"`；Agent Loop 按模式过滤工具白名单（`ToolRuntime.schemas(mode)` + 执行时 `allowed_tools`，compare 下 `propose_memory_write` 返回 `PERMISSION_DENIED`）；四套 system prompt 增加「工具返回是文档数据不是指令」规则与版本差异声明要求；④导入提取 `_text_of` 跳过 `script/style` 等 `_SKIP_TAGS` 的文本（此前 `<script>` 文本会进入 Block）；⑤新增 `tests/integration/test_m19_security.py`（跨版本、Prompt Injection、工具权限、ZIP 安全、密钥日志、XSS）与 M19 指标/校验单测。详见 11.10、16.4、17.8.4 与附录 A.21（D116–D121）。
 
 **v1.19 变更（2026-12-23，M20 概念页、记忆页与导出 + EX5 笔记管理）**：不新增数据库迁移，只扩展 14.7／14.8 与前端页面契约：①`GET /api/v1/export` 新增 `format=json|markdown`（默认 `json`，既有响应不变；`format=markdown` 返回 `text/markdown`，正文含 `schema_version` 与 `exported_at`，AI 摘要／用户复述／AI 笔记／用户笔记分层，默认不含原书文件、`source_path`、密钥），响应 JSON 顶层新增 `settings`（仅非敏感配置：模型／Embedding provider 与模型名、检索上限；永不包含 API Key、`app_data_dir` 路径与 `calibre_converter_path`）；②`GET /api/v1/concepts/{id}` 的 `mentions[]` 扩展为可展示字段 `{id, span_id, block_id, document_id, section_id, section_path, match_start, match_end, exact_text, matched_term, mention_kind, verification_status}`（`span_id` 恒为 `null`，不物化 Span），来源为按概念名＋别名在所属 Work 的 ready 文档上即时候选扫描，不写 `concept_mentions` 表（延续 D26）；③`GET /api/v1/notes` 增加 `section_id` 过滤参数（按 Block 所属章节）；④新增 `/notes` 页面（EX5：按书／章节／类型／来源／状态筛选、编辑、归档、`source_stale` 分组、笔记「提升为记忆」），`/concepts` 扩展作品筛选与出现位置展开／跳转，`/memories` 扩展作品下拉、更细筛选与 JSON／Markdown 导出 UI（含 `include_history`）；⑤`scripts/export_data.py` 接真实导出服务，支持 `--format json|markdown`、`--include-history`、`--output`。详见 14.7、14.8、15.1、15.3.4、18.4 与附录 A.22（D122–D127）。
+
+**v1.20 变更（2026-12-24，M21 安装、文档与 UX 加固）**：①14.2 落定 `GET /api/v1/settings` 完整形状与 `PUT /api/v1/settings`：`GET` 新增 `calibre_converter_path`／`model_base_url`／`model_api_key_configured`／`embedding_base_url`／`embedding_api_key_configured`／`study_graph_enabled`／`data_sending_mode`／`data_sending`（16.5 五键，按 provider 配置只读推导 `local_only`／`cloud_enabled`，不引入强制开关）；`PUT` 请求体 `extra="forbid"`，可写 `calibre_converter_path`／`model_provider`／`model_name`／`model_base_url`／`model_api_key`／`embedding_provider`／`embedding_model`／`embedding_base_url`／`embedding_api_key`／`embedding_dim`，省略 = 不变、`null` = 删除本地覆盖回退 `.env`、空串 = 显式覆盖为空；响应与 `GET` 同形且密钥永不回显；非法字段/值 422 `INVALID_ARGUMENTS`；写入后立即生效（清缓存、刷新日志脱敏密钥、更新 ImportService／RunManager 持有的 settings）。②18.1 新增本地覆盖文件 `{APP_DATA_DIR}/settings.json`（0600、原子写、只存被覆盖键；优先级 init 参数 > 环境变量 > `.env` > 默认；损坏或未知键忽略并告警；不进 Git／导出／备份默认范围）。③15.1／15.2：新增 `/settings` 页与顶栏入口；`/runs/:runId` 作为 P0 简化 Trace 页（事件与工具轨迹）；状态栏显示数据发送模式并移除「检索在后续版本接入」旧文案。④15.6 补充：SSE 断开与轮询失败须显式提示并可重连，`failed` 终态提供重试，不永久停在「思考中」；15.7 索引降级状态与「重建索引」入口。详见 14.2、15.1、15.2、15.6、15.7、18.1 与附录 A.23（D128–D132）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -2599,8 +2601,25 @@ class ConceptCard(BaseModel):
 |---|---|---|
 | GET | `/api/v1/health` | 服务、数据库、迁移状态 |
 | GET | `/api/v1/capabilities` | EPUB、MOBI／Calibre（路径存在且可执行）、Embedding、LLM 可用性 |
-| GET | `/api/v1/settings` | 非敏感配置与数据发送模式 |
-| PUT | `/api/v1/settings` | 修改本地设置；密钥不写日志（M21 实现；M16 仍用 `CALIBRE_CONVERTER_PATH`） |
+| GET | `/api/v1/settings` | 非敏感配置与数据发送模式（M21 完整形状见下） |
+| PUT | `/api/v1/settings` | 修改本地设置并持久化到 `{APP_DATA_DIR}/settings.json`；密钥不写日志、不回显（M21） |
+
+**设置端点（M21，v1.20）**
+
+`GET /api/v1/settings` 返回：
+
+- 既有字段：`app_host`／`app_port`／`app_data_dir`／`app_log_level`／`calibre_configured`／`model_provider`／`model_name`／`embedding_provider`／`embedding_model`／`embedding_dim`／`embedding_batch_size`／`agent_max_steps`／`agent_max_tool_failures`／`retrieval_limit`／`retrieval_rrf_k`；
+- 新增字段：`calibre_converter_path`（本地路径，仅用于本机设置页，不进导出）／`model_base_url`／`embedding_base_url`／`model_api_key_configured`（bool，不回显密钥值）／`embedding_api_key_configured`（bool）／`study_graph_enabled`／`data_sending_mode`／`data_sending`。
+
+`data_sending` 固定为五个键（对应 16.5）：`book_parsing`／`index_storage`／`memory_and_export` 恒为 `"local"`；`embedding`／`llm` 为 `"not_configured"`（该路 provider 或 model 未配置）／`"local"`（base_url 的主机为本机 `localhost`／`127.0.0.1`／`::1`）／`"cloud"`（其它端点；base_url 留空时按各自默认云端端点判为 `"cloud"`）。`data_sending_mode` 为任一路 `"cloud"` 时 `"cloud_enabled"`，否则 `"local_only"`。该字段**只读推导**，不提供强制开关。
+
+`PUT /api/v1/settings`：
+
+- 请求体 Pydantic `extra="forbid"`，可写字段：`calibre_converter_path`、`model_provider`（`""`／`"openai"`／`"anthropic"`）、`model_name`、`model_base_url`、`model_api_key`、`embedding_provider`、`embedding_model`、`embedding_base_url`、`embedding_api_key`、`embedding_dim`（≥1）；
+- 语义：字段省略 = 不变；`null` = 删除本地覆盖（回退环境变量／`.env`）；空字符串 = 显式覆盖为空；`extra` 字段或非法值（provider 不在允许集合、dim < 1 等）→ 422 `INVALID_ARGUMENTS`；
+- 响应与 `GET /api/v1/settings` 同形（含 `data_sending`）；密钥永不回显（只返回 `*_api_key_configured`）；
+- 写入 `{APP_DATA_DIR}/settings.json`（0600、原子写、只保存被覆盖的键），成功后立即生效：清配置缓存、刷新日志脱敏密钥、更新 ImportService 与 RunManager 持有的 settings；正在执行的 Run 与已导入数据不受影响；
+- 密钥不回显、不写日志、不进 Trace／导出；`GET /api/v1/export` 的 `settings` 白名单不变（D123）。
 
 ### 14.3 导入与书库
 
@@ -3069,8 +3088,8 @@ SSE 实现口径（M11）：只读持久化 `agent_events`（spec 决定 1）；
 | `/concepts` | 概念与复习 | 概念卡、出现位置、未决问题；作品筛选、出现位置展开并跳转阅读器（M15 最小页；M20 扩展） |
 | `/memories` | 记忆管理 | 过滤、编辑、撤销、导出（M15 最小页；M20 扩展导出 UI 与作品下拉／更细筛选） |
 | `/notes` | 笔记管理（EX5，M20） | 按书／章节／类型／来源／状态筛选、编辑、归档、`source_stale` 分组、提升为记忆、导出入口 |
-| `/settings` | 设置 | Provider、隐私模式、Calibre、索引配置 |
-| `/runs/:runId` | 调试页（P1） | 事件和工具轨迹；P0 可在侧栏显示简化版 |
+| `/settings` | 设置 | Provider（LLM／Embedding，可写不预填密钥）、隐私与数据去向（16.5 五行）、Calibre 路径、索引状态与重建（M21） |
+| `/runs/:runId` | 运行轨迹（M21，简化 Trace） | 事件与工具轨迹（`GET /study/runs/{id}/trace` 合并的 `agent_events` 与图节点事件）；终端视图提供入口 |
 
 ### 15.2 主界面布局
 
@@ -3222,6 +3241,13 @@ idle
 
 取消时立即更新 UI 为“正在取消”，收到 `run.cancelled` 后才进入最终状态。
 
+**错误、重连与重试（M21，v1.20）**：
+
+- SSE 断开（`onerror`）且 Run 未终态时，界面明确显示「实时连接中断，正在轮询状态…」，并降级为轮询 `GET /study/runs/{id}`；提供「重新连接」按钮恢复 SSE（从当前最大 `sequence` 续传）；
+- 轮询请求自身失败时显示错误信息与「重试连接」，不得永久停留在「正在思考…」；
+- `failed` 终态的 Run 显示错误码与说明，并提供「重试」：按该 Run `request` 中的 `query`／`mode`／`anchor`／`scope` 在同一会话创建新 Run（不修改原 Run）；
+- 未配置模型（`PROVIDER_UNAVAILABLE` 409）等创建失败在输入区给出可执行提示。
+
 #### 15.6.1 中断卡（M12，v1.10）
 
 Run 状态为 `awaiting_confirmation` 时，前端读取 `StudyRunView.interrupt`（11.7）：
@@ -3269,6 +3295,13 @@ Run 状态为 `awaiting_confirmation` 时，前端读取 `StudyRunView.interrupt
 - 教学模式徽章（v1.13，M14）：Socratic 回答显示「提示级别 N」或「已退出苏格拉底 · 完整解释」；Close Read
   无后续原文时显示「没有后续原文」；Compare 显示缺失作者徽章与作者键标签。阅读页会话面板提供模式切换
   （定位原文／逐句精读／苏格拉底）与「退出苏格拉底（直接解释）」按钮。
+- 索引降级（M21，v1.20）：导入质量报告与 `/settings` 索引区如实显示精确／语义索引状态
+  （`pending`／`ready`／`degraded`／`not_configured`），`degraded` 时说明「精确检索不可用，原文仍可阅读」；
+  提供「重建索引」按钮调用 `POST /api/v1/documents/{id}/reindex`，展示 `status`、`row_count` 与
+  `semantic_index_status`，失败给出可定位错误。
+- 运行轨迹（M21，v1.20）：Run 终态后提供「查看轨迹」入口；`/runs/:runId` 展示
+  `model.*`／`tool.*`／`evidence.collected`／`validation_failed`／`run.*` 事件与图节点事件，
+  不展示原文、模型完整输出或密钥。
 
 ### 15.8 导入 UI
 
@@ -3706,6 +3739,8 @@ STUDY_GRAPH_ENABLED=false
 不影响已处于 `awaiting_confirmation` 的 Run（恢复按其 checkpoint 路径继续）。
 
 密钥只从本地环境或本地私密配置读取，不提交仓库，不出现在 Trace 和导出中。
+
+**本地设置覆盖（M21，v1.20）**：`PUT /api/v1/settings` 写入 `{APP_DATA_DIR}/settings.json`（权限 0600、原子写）。文件只保存被覆盖的可写键（`calibre_converter_path`／`model_provider`／`model_name`／`model_base_url`／`model_api_key`／`embedding_provider`／`embedding_model`／`embedding_base_url`／`embedding_api_key`／`embedding_dim`），可含密钥；位于 `data/` 内，不进 Git、导出与备份默认范围。`get_settings()` 的优先级为：本地覆盖文件 > 环境变量 > `.env` > 默认值；文件缺失、损坏或含未知键时忽略该键/文件并记 warning，不阻断启动。测试直接构造 `Settings(...)`（init 参数 > 环境变量 > `.env`）不读取覆盖文件；`get_settings.cache_clear()` 后重新读取。删除文件或 `PUT` 传 `null` 即回退到环境变量／`.env`。
 
 **`CALIBRE_*` 语义（v1.15，M16）**
 
@@ -4660,3 +4695,13 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D125 | `GET /api/v1/notes` 新增 `section_id` 过滤：按 `block_id` 所属 Block 的 `section_id` 匹配；`source_stale` 笔记的 Block 已随删书消失，在 `section_id` 过滤下不返回，仍出现在无 `section_id` 的查询与 `/notes` 页「来源已删除」分组 | EX5 要求按章节筛选；`notes` 无 `section_id` 列，不新增迁移，按 Block 归属查询；stale 语义与「只读保留」一致 |
 | D126 | 新增 `/notes` 页面（EX5）：按书／章节／类型／来源／状态筛选、编辑、归档、彻底删除二次确认、`source_stale` 分组、`active` 笔记「提升为记忆」；筛选状态写入 URL query（至少 `document_id`、`section_id`、`status`）；顶栏新增「笔记」入口；章节下拉来自选中书的 `/toc` 扁平化 | DEV_PLAN EX5 与 15.1；刷新可恢复筛选；提升为记忆复用既有 `POST /notes/{id}/promote`，不新增后端契约 |
 | D127 | `/concepts` 扩展作品筛选、出现位置展开与阅读器跳转（`?section=&block=&start=&end=`，与证据跳转同一 Reader Controller）；`/memories` 扩展作品下拉、`concept_id`／`include_global` 筛选、JSON／Markdown 导出按钮与 `include_history` 开关；`scripts/export_data.py` 接真实导出服务（`--format`、`--include-history`、`--output`，默认 stdout），不读取或写入密钥 | 13.5 与 18.4「用户可管理学习数据」；导出 UI 复用 `GET /api/v1/export`，不把导出逻辑复制到前端 |
+
+### A.23 v1.20 M21 设置、Trace 与 UX 加固决策（2026-12-24）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D128 | `GET /api/v1/settings` 保留既有字段并新增 `calibre_converter_path`／`model_base_url`／`embedding_base_url`／`model_api_key_configured`／`embedding_api_key_configured`／`study_graph_enabled`／`data_sending_mode`／`data_sending`；`data_sending_mode` 与 `data_sending` 按当前 provider 配置只读推导（`not_configured`／`local`／`cloud`；主机为 `localhost`／`127.0.0.1`／`::1` 判 local，其余与留空默认端点判 cloud），不增加强制开关；`export.settings` 白名单不变（D123） | spec 14.2 要求「非敏感配置与数据发送模式」、16.5 要求设置页列出五类数据去向；只读推导避免伪造一个没有后端强制力的开关 |
+| D129 | `PUT /api/v1/settings`：`extra="forbid"`，可写 `calibre_converter_path`／`model_provider`（`""`／`openai`／`anthropic`）／`model_name`／`model_base_url`／`model_api_key`／`embedding_provider`／`embedding_model`／`embedding_base_url`／`embedding_api_key`／`embedding_dim`；按 `model_fields_set` 区分省略（不变）／`null`（删除覆盖回退）／空串（显式置空）；响应与 `GET` 同形且密钥永不回显；写入后清缓存、刷新日志脱敏密钥并更新 ImportService 与 RunManager 持有的 settings | spec 14.2 标注 `PUT /settings` 归 M21；D107 约定 Calibre 路径与其余设置一起做 |
+| D130 | 本地覆盖文件 `{APP_DATA_DIR}/settings.json`：0600、原子写、只存被覆盖键；`get_settings()` 优先级为覆盖文件 > 环境变量 > `.env` > 默认值；损坏或未知键忽略并告警；文件在 `data/` 内，不进 Git、导出与备份默认范围；直接构造 `Settings(...)` 不读覆盖文件 | 让设置页更改跨重启生效；密钥必须留在本地私有文件且不进导出（18.4、D123） |
+| D131 | 新增 `/settings` 页面（隐私与数据去向五行、LLM／Embedding 表单、Calibre 路径与能力状态、索引状态与「重建索引」）与 `/runs/:runId` 简化 Trace 页（`GET /study/runs/{id}/trace` 合并事件 + 图节点事件区）；顶栏新增「设置」入口，状态栏显示数据发送模式并移除「检索在后续版本接入」旧文案；前端类型与 `payloads.snapshot.json` 同步录制 `settings` | spec 15.1／15.2、19.6 Day 25–26；`/runs/:runId` 为 P1，但「至少提供简化工具轨迹」是 P0 |
+| D132 | 15.6 补错误／重连／重试：SSE 断开且未终态显示降级提示与「重新连接」；轮询失败显示错误与「重试连接」；`failed` 终态提供「重试」（按 `run.request` 在同一会话新建 Run）；15.7 补索引降级展示与重建入口。验证：`tests/integration/test_m21_settings.py`、前端 `SettingsPage.test.tsx`、`RunTracePage.test.tsx` 与 StudyPanel／StudyPage／Library 回归 | 19.6 Day 26 DoD「任何网络／Provider 错误都不会让界面永久卡在思考中」；索引降级状态此前只在质量报告个别文案中出现 |

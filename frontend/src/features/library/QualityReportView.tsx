@@ -1,5 +1,5 @@
 import { errorText } from "../../api/client";
-import { useDocumentDetail } from "../../api/queries";
+import { useDocumentDetail, useReindexDocument } from "../../api/queries";
 
 const AUTHOR_RESOLUTION_LABELS: Record<string, string> = {
   ok: "已识别作者",
@@ -27,9 +27,10 @@ function Section({ title, lines }: { title: string; lines: string[] }) {
   );
 }
 
-/** 解析质量报告：数值全部来自后端真实解析结果（spec 7.4）。 */
+/** 解析质量报告：数值全部来自后端真实解析结果（spec 7.4）；M21 提供索引重建入口。 */
 export function QualityReportView({ documentId }: { documentId: string }) {
   const detail = useDocumentDetail(documentId);
+  const reindex = useReindexDocument();
   if (detail.isPending) {
     return <p className="muted">正在读取解析报告…</p>;
   }
@@ -37,6 +38,8 @@ export function QualityReportView({ documentId }: { documentId: string }) {
     return <p className="error">无法读取解析报告：{errorText(detail.error)}</p>;
   }
   const report = detail.data.quality_report;
+  const exactStatus = report.exact_index_status ?? report.index_status;
+  const canReindex = detail.data.status === "ready";
   return (
     <div className="quality-report">
       <dl className="report-summary">
@@ -68,9 +71,38 @@ export function QualityReportView({ documentId }: { documentId: string }) {
         </div>
         <div>
           <dt>检索索引</dt>
-          <dd>{INDEX_STATUS_LABELS[report.index_status] ?? report.index_status}</dd>
+          <dd>{INDEX_STATUS_LABELS[exactStatus] ?? exactStatus}</dd>
         </div>
       </dl>
+      <div className="report-actions" data-testid="reindex-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={!canReindex || reindex.isPending}
+          onClick={() =>
+            reindex.mutate(documentId, {
+              onSuccess: () => void detail.refetch(),
+            })
+          }
+        >
+          {reindex.isPending ? "正在重建索引…" : "重建索引"}
+        </button>
+        <span className="muted">
+          {INDEX_STATUS_LABELS[exactStatus] ?? exactStatus}
+          {exactStatus === "degraded" ? "；可尝试重建" : ""}
+        </span>
+      </div>
+      {reindex.data ? (
+        <p className="muted" role="status">
+          索引已重建：{reindex.data.status}（{reindex.data.row_count} 段），语义索引：
+          {reindex.data.semantic_index_status}（{reindex.data.semantic_row_count} 段）
+        </p>
+      ) : null}
+      {reindex.error ? (
+        <p className="error" role="alert">
+          索引重建失败：{errorText(reindex.error)}
+        </p>
+      ) : null}
       <Section title="解析提示" lines={report.warnings} />
       <Section title="空章节" lines={report.empty_sections} />
       <Section title="目录中未能对应正文的条目" lines={report.unmatched_toc_items} />

@@ -303,6 +303,50 @@ describe("LibraryPage 书架网格", () => {
     expect(chain.textContent).toContain("未能读取转换器版本");
   });
 
+  it("解析报告在 degraded 时提供重建索引入口并展示结果", async () => {
+    const degraded = makeDocument({
+      quality: {
+        ...makeDocument().quality,
+        index_status: "degraded",
+        exact_index_status: "degraded",
+      },
+      quality_report: {
+        ...makeDocument().quality_report,
+        index_status: "degraded",
+        exact_index_status: "degraded",
+      },
+    });
+    const mock = installApiMock([
+      ...baseRoutes.filter((route) => route.path !== mockPaths.document("doc1")),
+      { method: "GET", path: mockPaths.document("doc1"), handler: degraded },
+      {
+        method: "POST",
+        path: "/api/v1/documents/doc1/reindex",
+        handler: {
+          document_id: "doc1",
+          status: "ready",
+          row_count: 19,
+          tokenizer: "cjk-bigram",
+          rebuilt_at: null,
+          semantic_index_status: "not_configured",
+          semantic_row_count: 0,
+        },
+      },
+    ]);
+    renderWithProviders(<LibraryPage />, "/library");
+    const group = await screen.findByRole("region", { name: "柏拉图 的作品" });
+    await userEvent.click(within(group).getByRole("button", { name: "理想国 的解析报告" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      (await within(dialog).findAllByText(/构建失败，精确检索不可用；原文仍可阅读/)).length,
+    ).toBeGreaterThan(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "重建索引" }));
+    await waitFor(() =>
+      expect(mock.to("POST", "/api/v1/documents/doc1/reindex")).toBeDefined(),
+    );
+    expect(await within(dialog).findByText(/索引已重建：ready（19 段）/)).toBeTruthy();
+  });
+
   it("后端不可用时禁用上传并给出提示", async () => {
     installApiMock([
       { method: "GET", path: mockPaths.health, handler: notFound("SERVICE_DOWN", "服务不可用。") },

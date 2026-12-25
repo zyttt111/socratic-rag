@@ -56,6 +56,9 @@ def _record(api: TestClient) -> dict[str, list[str]]:
     payloads: dict[str, dict] = {}
     payloads["health"] = api.get("/api/v1/health").json()
     payloads["capabilities"] = api.get("/api/v1/capabilities").json()
+    # M21：settings 响应与嵌套 data_sending；trace 响应。
+    payloads["settings"] = api.get("/api/v1/settings").json()
+    payloads["dataSending"] = payloads["settings"]["data_sending"]
     payloads["work"] = api.get("/api/v1/works").json()["items"][0]
     payloads["author"] = api.get("/api/v1/authors").json()["items"][0]
     payloads["document"] = api.get("/api/v1/documents").json()["items"][0]
@@ -272,6 +275,7 @@ def _record(api: TestClient) -> dict[str, list[str]]:
     payloads["studyMessage"] = api.get(
         f"/api/v1/study/sessions/{close_session['id']}/messages"
     ).json()["items"][-1]
+    payloads["studyTrace"] = api.get(f"/api/v1/study/runs/{close_run_id}/trace").json()
     return {name: sorted(payload) for name, payload in payloads.items()}
 
 

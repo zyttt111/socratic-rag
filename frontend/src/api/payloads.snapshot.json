@@ -76,6 +76,13 @@
     "resolved_anchor",
     "resolved_scope"
   ],
+  "dataSending": [
+    "book_parsing",
+    "embedding",
+    "index_storage",
+    "llm",
+    "memory_and_export"
+  ],
   "deleteDocumentResult": [
     "already_deleted",
     "deleted",
@@ -343,6 +350,31 @@
     "section_id",
     "section_title"
   ],
+  "settings": [
+    "agent_max_steps",
+    "agent_max_tool_failures",
+    "app_data_dir",
+    "app_host",
+    "app_log_level",
+    "app_port",
+    "calibre_configured",
+    "calibre_converter_path",
+    "data_sending",
+    "data_sending_mode",
+    "embedding_api_key_configured",
+    "embedding_base_url",
+    "embedding_batch_size",
+    "embedding_dim",
+    "embedding_model",
+    "embedding_provider",
+    "model_api_key_configured",
+    "model_base_url",
+    "model_name",
+    "model_provider",
+    "retrieval_limit",
+    "retrieval_rrf_k",
+    "study_graph_enabled"
+  ],
   "spanView": [
     "block_id",
     "document_id",
@@ -402,6 +434,11 @@
     "requested_authors",
     "scope",
     "updated_at"
+  ],
+  "studyTrace": [
+    "events",
+    "graph_events",
+    "run_id"
   ],
   "tocNode": [
     "children",

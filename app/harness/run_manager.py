@@ -51,6 +51,10 @@ class RunManager:
     def settings(self) -> Settings:
         return self._settings
 
+    def update_settings(self, settings: Settings) -> None:
+        """M21：设置热更新后替换持有的 settings（后续 Run 使用新配置）。"""
+        self._settings = settings
+
     def available(self) -> bool:
         """是否可创建 Run：注入了测试网关，或 MODEL_* 已配置。"""
         if self._gateway_factory is not None:

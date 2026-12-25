@@ -1,12 +1,14 @@
 import { Link, Navigate, Route, Routes } from "react-router-dom";
 
 import { errorText } from "./api/client";
-import { useCapabilities, useHealth } from "./api/queries";
+import { useCapabilities, useHealth, useSettings } from "./api/queries";
 import ConceptsPage from "./features/memory/ConceptsPage";
 import MemoriesPage from "./features/memory/MemoriesPage";
 import LibraryPage from "./features/library/LibraryPage";
 import NotesPage from "./features/notes/NotesPage";
 import ReaderPage from "./features/reader/ReaderPage";
+import SettingsPage from "./features/settings/SettingsPage";
+import RunTracePage from "./features/study/RunTracePage";
 import StudyPage from "./features/study/StudyPage";
 import { useReaderStore } from "./features/reader/readerStore";
 
@@ -31,17 +33,21 @@ export function AppRoutes() {
       <Route path="/memories" element={<MemoriesPage />} />
       <Route path="/concepts" element={<ConceptsPage />} />
       <Route path="/notes" element={<NotesPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
+      <Route path="/runs/:runId" element={<RunTracePage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }
 
-/** 底部状态（spec 15.2）：服务、模型与索引能力、当前位置。能力信息如实来自后端。 */
+/** 底部状态（spec 15.2）：服务、模型与索引能力、隐私模式、当前位置。信息如实来自后端。 */
 function StatusBar() {
   const health = useHealth();
   const caps = useCapabilities();
+  const settings = useSettings();
   const anchor = useReaderStore((state) => state.anchor);
   const sectionId = useReaderStore((state) => state.sectionId);
+  const sendingMode = settings.data?.data_sending_mode;
 
   return (
     <footer className="statusbar">
@@ -58,9 +64,16 @@ function StatusBar() {
         模型：{caps.data?.llm ? "已配置" : "未配置（不影响阅读与笔记）"} · Embedding：
         {caps.data?.embedding ? "已配置" : "未配置"}
       </span>
+      <span data-testid="status-privacy">
+        隐私：
+        {sendingMode === "cloud_enabled"
+          ? "含云端模型调用"
+          : sendingMode === "local_only"
+            ? "仅本地"
+            : "未知"}
+      </span>
       <span>
         索引：{caps.data ? `${caps.data.exact_index} + ${caps.data.vector_index}` : "未知"}
-        {caps.data ? `（检索在后续版本接入，当前可正常阅读）` : ""}
       </span>
       <span>
         {health.isError ? (
@@ -91,6 +104,7 @@ export default function App() {
           <Link to="/memories">记忆</Link>
           <Link to="/concepts">概念</Link>
           <Link to="/notes">笔记</Link>
+          <Link to="/settings">设置</Link>
         </nav>
       </header>
       <div className="app-main">

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { api, errorText } from "../../api/client";
 import {
@@ -15,12 +15,14 @@ import {
 } from "../../api/queries";
 import type {
   Block,
+  BookScope,
   StudyAnswerBlock,
   StudyInterrupt,
   StudyMessage,
   StudyTeaching,
   SupportLevel,
 } from "../../api/types";
+import type { StudyAnchorBody } from "../../api/queries";
 import { StudyInterruptCard } from "./StudyInterruptCard";
 import {
   aggregateEvents,
@@ -204,6 +206,9 @@ export default function StudyPage() {
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [events, setEvents] = useState<StudyEventEnvelope[]>([]);
   const [streamError, setStreamError] = useState(false);
+  const [polledTerminal, setPolledTerminal] = useState<"completed" | "failed" | "cancelled" | null>(
+    null,
+  );
   const [interrupt, setInterrupt] = useState<StudyInterrupt | null>(null);
   const [resuming, setResuming] = useState(false);
   const [discussionBusy, setDiscussionBusy] = useState(false);
@@ -241,6 +246,7 @@ export default function StudyPage() {
     const status = runQuery.data?.status;
     if (status && isTerminalRunStatus(status)) {
       setStreamError(false);
+      setPolledTerminal(status as "completed" | "failed" | "cancelled");
       setReconnectToken((value) => value + 1);
       void messagesRefetch();
     }
@@ -256,7 +262,12 @@ export default function StudyPage() {
     }
   }, [activeRunQuery.data]);
 
-  const aggregate = useMemo(() => aggregateEvents(events), [events]);
+  const aggregate = useMemo(() => {
+    if (polledTerminal && events.length === 0) {
+      return { ...aggregateEvents([]), status: polledTerminal };
+    }
+    return aggregateEvents(events);
+  }, [events, polledTerminal]);
   const awaiting = aggregate.awaiting || interrupt !== null;
   const pending = activeRunId !== null && aggregate.status === "streaming" && !awaiting;
   const runTerminal = aggregate.status !== "streaming" && !awaiting;
@@ -299,7 +310,7 @@ export default function StudyPage() {
         query: text,
         mode: "compare",
         anchor: null,
-        scope: { document_ids: [], author_keys: selected },
+        scope: { document_ids: [], work_ids: [], author_keys: selected, section_id: null, source_roles: [] },
       },
       {
         onSuccess: (created) => {
@@ -368,6 +379,61 @@ export default function StudyPage() {
       ? activeRunId
       : null;
 
+  // M21：failed 终态按该 Run 的 request 在同一会话新建 Run（spec 15.6）。
+  const lastRunRequest = useMemo(() => {
+    const request = activeRunQuery.data?.request as
+      | {
+          query?: unknown;
+          mode?: unknown;
+          anchor?: StudyAnchorBody | null;
+          scope?: BookScope | null;
+          client_context?: Record<string, unknown> | null;
+        }
+      | null
+      | undefined;
+    if (!request || typeof request.query !== "string") {
+      return null;
+    }
+    return {
+      query: request.query,
+      mode: typeof request.mode === "string" ? request.mode : "compare",
+      anchor: request.anchor ?? null,
+      scope: request.scope ?? null,
+      client_context: request.client_context ?? undefined,
+    };
+  }, [activeRunQuery.data?.request]);
+
+  const onRetry = useCallback(() => {
+    if (!sessionId || !lastRunRequest) {
+      return;
+    }
+    setError(null);
+    setEvents([]);
+    setStreamError(false);
+    setPolledTerminal(null);
+    setInterrupt(null);
+    createRun.mutate(
+      {
+        session_id: sessionId,
+        query: lastRunRequest.query,
+        mode: lastRunRequest.mode,
+        anchor: lastRunRequest.anchor,
+        ...(lastRunRequest.scope ? { scope: lastRunRequest.scope } : {}),
+        ...(lastRunRequest.client_context
+          ? { client_context: lastRunRequest.client_context }
+          : {}),
+      },
+      {
+        onSuccess: (created) => {
+          if (created) {
+            setActiveRunId(created.run_id);
+          }
+        },
+        onError: (err) => setError(errorText(err)),
+      },
+    );
+  }, [sessionId, lastRunRequest, createRun]);
+
   return (
     <main className="study-page">
       <div className="study-page-inner">
@@ -385,7 +451,9 @@ export default function StudyPage() {
             </p>
           ) : null}
           <div className="compare-authors">
-            {authors.length === 0 ? (
+            {worksQuery.isPending ? (
+              <p className="muted">正在读取作者…</p>
+            ) : authors.length === 0 ? (
               <p className="muted">书库中还没有可对比的作者。</p>
             ) : (
               authors.map((author) => {
@@ -427,9 +495,44 @@ export default function StudyPage() {
           />
         ) : null}
 
+        {streamError && pending ? (
+          <div className="study-run-status" role="status">
+            <span>实时连接中断，正在轮询状态…</span>
+            <button type="button" className="button" onClick={() => setStreamError(false)}>
+              重新连接
+            </button>
+          </div>
+        ) : null}
+        {streamError && runQuery.error ? (
+          <p className="error" role="alert">
+            无法获取运行状态：{errorText(runQuery.error)}
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                void runQuery.refetch();
+                setStreamError(false);
+              }}
+            >
+              重试连接
+            </button>
+          </p>
+        ) : null}
+
         {pending ? (
           <div className="study-run-status" role="status">
             <span>正在思考…</span>
+            {aggregate.tools.length > 0 ? (
+              <ul className="study-tools">
+                {aggregate.tools.map((tool, index) => (
+                  <li key={`${tool.name}:${index}`} className={tool.ok === false ? "error" : ""}>
+                    {tool.name}
+                    {tool.ok === false && tool.code ? `（${tool.code}）` : ""}
+                    {tool.ok === true ? " 完成" : ""}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <button
               type="button"
               className="button"
@@ -443,6 +546,31 @@ export default function StudyPage() {
             >
               取消
             </button>
+          </div>
+        ) : null}
+
+        {runTerminal ? (
+          <div className={`study-run-status status-${aggregate.status}`} role="status">
+            {aggregate.status === "cancelled" ? <span>已取消。</span> : null}
+            {aggregate.status === "failed" ? (
+              <>
+                <span>失败：{aggregate.errorCode ?? "未知错误"}</span>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!lastRunRequest || pending}
+                  onClick={onRetry}
+                >
+                  重试
+                </button>
+              </>
+            ) : null}
+            {aggregate.status === "completed" ? <span>已完成。</span> : null}
+            {activeRunId ? (
+              <Link className="link-button" to={`/runs/${activeRunId}`}>
+                查看轨迹
+              </Link>
+            ) : null}
           </div>
         ) : null}
 

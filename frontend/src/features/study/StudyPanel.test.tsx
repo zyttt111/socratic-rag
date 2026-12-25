@@ -440,6 +440,98 @@ describe("StudyPanel", () => {
   });
 });
 
+describe("StudyPanel M21 重连、失败重试与轨迹入口", () => {
+  function runPayload(status: string, extra: Record<string, unknown> = {}) {
+    return {
+      id: RUN_ID,
+      session_id: SESSION_ID,
+      status,
+      request: {
+        query: "这段话在说什么？",
+        mode: "locate",
+        anchor: {
+          work_id: "work1",
+          edition_id: "ed1",
+          document_id: DOC,
+          section_id: "s1",
+          block_id: "b1",
+        },
+        scope: { document_ids: [DOC], work_ids: [], author_keys: [], section_id: null, source_roles: ["primary_text"] },
+        client_context: {},
+      },
+      model_name: "fake",
+      prompt_version: "locate-x",
+      started_at: null,
+      ended_at: null,
+      error_code: null,
+      final_payload: null,
+      interrupt: null,
+      events_url: `/api/v1/study/runs/${RUN_ID}/events`,
+      created_at: null,
+      updated_at: null,
+      ...extra,
+    };
+  }
+
+  it("SSE 断开且仍在运行时显示轮询提示并可重新连接", async () => {
+    const routes = replaceRoute(baseRoutes(), {
+      method: "GET",
+      path: `/api/v1/study/runs/${RUN_ID}`,
+      handler: runPayload("running"),
+    });
+    installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    const user = userEvent.setup();
+    await user.type(screen.getByPlaceholderText("就当前段落提问…"), "问题");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(sources.length).toBe(1));
+
+    await act(async () => {
+      sources[0].emit(envelope(0, "run.started", { status: "running" }));
+      sources[0].fail();
+    });
+    expect(await screen.findByText("实时连接中断，正在轮询状态…")).toBeTruthy();
+    expect(screen.getByText("正在思考…")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "重新连接" }));
+    await waitFor(() => expect(sources.length).toBe(2));
+    expect(screen.queryByText("实时连接中断，正在轮询状态…")).toBeNull();
+  });
+
+  it("failed 终态显示错误码并提供重试，按原 request 新建 Run", async () => {
+    const routes = replaceRoute(baseRoutes(), {
+      method: "GET",
+      path: `/api/v1/study/runs/${RUN_ID}`,
+      handler: runPayload("failed", { error_code: "TIMEOUT" }),
+    });
+    const mock = installApiMock(routes);
+    renderWithProviders(<AppRoutes />, `/read/${DOC}`);
+    await openStudyTabAndClickBlock();
+    const user = userEvent.setup();
+    await user.type(screen.getByPlaceholderText("就当前段落提问…"), "问题");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(sources.length).toBe(1));
+
+    await act(async () => {
+      sources[0].emit(envelope(0, "run.started", { status: "running" }));
+      sources[0].emit(envelope(1, "run.failed", { status: "failed", error_code: "TIMEOUT" }));
+    });
+    expect(await screen.findByText("失败：TIMEOUT")).toBeTruthy();
+    const retry = await screen.findByRole("button", { name: "重试" });
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByRole("link", { name: "查看轨迹" }).getAttribute("href")).toBe(`/runs/${RUN_ID}`);
+
+    await user.click(retry);
+    await waitFor(() => expect(mock.all("POST", "/api/v1/study/runs").length).toBe(2));
+    expect(mock.all("POST", "/api/v1/study/runs")[1].body).toMatchObject({
+      session_id: SESSION_ID,
+      query: "这段话在说什么？",
+      mode: "locate",
+    });
+  });
+});
+
 describe("StudyPanel M12 中断卡", () => {
   function runPayload(status: string, extra: Record<string, unknown> = {}) {
     return {

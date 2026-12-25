@@ -11,6 +11,7 @@ import { ApiError, api } from "./client";
 import type {
   Author,
   Block,
+  BookScope,
   Capabilities,
   DeleteDocumentResult,
   DocumentDetail,
@@ -25,11 +26,15 @@ import type {
   NoteInput,
   NoteType,
   ReadingPosition,
+  ReindexResult,
   SectionBlocks,
+  SettingsUpdateInput,
+  SettingsView,
   StudyMessage,
   StudyRun,
   StudyRunCreated,
   StudySession,
+  StudyTrace,
   TocResponse,
   UploadResult,
   Work,
@@ -40,6 +45,7 @@ const POLL_MS = import.meta.env.MODE === "test" ? 40 : 1000;
 export const queryKeys = {
   health: ["health"] as const,
   capabilities: ["capabilities"] as const,
+  settings: ["settings"] as const,
   works: ["works"] as const,
   documents: ["documents"] as const,
   document: (documentId: string) => ["document", documentId] as const,
@@ -82,6 +88,55 @@ export function useCapabilities() {
     queryFn: () => api.get<Capabilities>("/capabilities"),
     retry: false,
     refetchInterval: 30000,
+  });
+}
+
+/** M21：设置页数据（GET /api/v1/settings，非敏感 + 数据发送模式）。 */
+export function useSettings() {
+  return useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => api.get<SettingsView>("/settings"),
+    retry: false,
+  });
+}
+
+/** M21：PUT /api/v1/settings；成功后刷新 settings / capabilities / health。 */
+export function useUpdateSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Partial<SettingsUpdateInput>) =>
+      api.put<SettingsView>("/settings", body),
+    onSuccess: (data) => {
+      if (data) {
+        queryClient.setQueryData(queryKeys.settings, data);
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.capabilities });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.health });
+    },
+  });
+}
+
+/** M21：重建单本文档的精确／语义索引（POST /documents/{id}/reindex）。 */
+export function useReindexDocument() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (documentId: string) =>
+      api.post<ReindexResult>(`/documents/${documentId}/reindex`),
+    onSuccess: (_data, documentId) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.documents });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.document(documentId) });
+    },
+  });
+}
+
+/** M21：简化 Trace（GET /study/runs/{id}/trace，合并 agent_events 与图节点事件）。 */
+export function useStudyTrace(runId: string | null) {
+  return useQuery({
+    queryKey: ["study-trace", runId] as const,
+    queryFn: () => api.get<StudyTrace>(`/study/runs/${runId}/trace`),
+    enabled: runId !== null,
+    retry: false,
   });
 }
 
@@ -461,7 +516,7 @@ export function useCreateStudyRun() {
       query: string;
       mode: string;
       anchor: StudyAnchorBody | null;
-      scope?: { document_ids: string[]; author_keys: string[] };
+      scope?: BookScope;
       client_context?: Record<string, unknown>;
     }) => api.post<StudyRunCreated>("/study/runs", body),
   });

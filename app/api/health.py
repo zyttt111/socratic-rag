@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.repository.db import get_engine
+from app.services.settings import SettingsUpdate
 
 router = APIRouter()
 page_router = APIRouter()
@@ -104,25 +105,28 @@ async def capabilities():
 
 @router.get("/settings")
 async def read_settings():
-    """只返回非敏感配置；密钥永不回显。"""
-    settings = get_settings()
-    return {
-        "app_host": settings.app_host,
-        "app_port": settings.app_port,
-        "app_data_dir": str(settings.app_data_dir),
-        "app_log_level": settings.app_log_level,
-        "calibre_configured": bool(settings.calibre_converter_path),
-        "model_provider": settings.model_provider or None,
-        "model_name": settings.model_name or None,
-        "embedding_provider": settings.embedding_provider or None,
-        "embedding_model": settings.embedding_model or None,
-        "embedding_dim": settings.embedding_dim,
-        "embedding_batch_size": settings.embedding_batch_size,
-        "agent_max_steps": settings.agent_max_steps,
-        "agent_max_tool_failures": settings.agent_max_tool_failures,
-        "retrieval_limit": settings.retrieval_limit,
-        "retrieval_rrf_k": settings.retrieval_rrf_k,
-    }
+    """只返回非敏感配置与数据发送模式；密钥永不回显（spec 14.2，M21）。"""
+    from app.services.settings import settings_payload
+
+    return settings_payload(get_settings())
+
+
+@router.put("/settings")
+async def update_settings(body: SettingsUpdate):
+    """修改本地设置并持久化到 `{APP_DATA_DIR}/settings.json`（spec 14.2，M21）。
+
+    省略 = 不变；null = 删除本地覆盖并回退环境变量／.env；空串 = 显式覆盖为空。
+    响应与 GET 同形，密钥永不回显。未知字段/非法值由 RequestValidationError 转 422。
+    """
+    from app.services.settings import (
+        apply_runtime_settings,
+        persist_settings_update,
+        settings_payload,
+    )
+
+    persist_settings_update(body)
+    apply_runtime_settings()
+    return settings_payload()
 
 
 @page_router.get("/healthz", include_in_schema=False)

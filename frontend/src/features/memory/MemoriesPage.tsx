@@ -108,7 +108,9 @@ export default function MemoriesPage() {
         导出带 schema_version，不包含原书文件、源文件路径与密钥；AI 摘要与我的复述分开。
       </p>
       {memories.isError ? <p className="error" role="alert">{errorText(memories.error)}</p> : null}
-      {items.length === 0 ? (
+      {memories.isPending ? (
+        <p className="muted">正在读取记忆…</p>
+      ) : items.length === 0 ? (
         <p className="muted">没有符合条件的记忆。</p>
       ) : (
         <ul className="memory-list">
