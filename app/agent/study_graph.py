@@ -64,6 +64,7 @@ _TRACE_LOCK = threading.Lock()
 # ---------------------------------------------------------------------------
 
 
+# 【重放防重】图恢复时节点会从头重放，节点内发的事件若没指定 dedupe_key，这里按计数器补一个默认 key。
 class DedupingEmitter:
     """给事件补确定性 `dedupe_key` 并交给真实 `EventEmitter`（spec 11.9）。"""
 
@@ -132,6 +133,7 @@ class GraphTraceWriter:
 # ---------------------------------------------------------------------------
 
 
+# 【条件边（Routing）】纯函数：根据当前 state 决定下一个去哪个节点，返回的是节点名字符串，不写库不调模型。
 def after_resolve_context(state: StudyState) -> str:
     return "ask_user" if state.get("context_failed") else "load_learner_context"
 
@@ -148,6 +150,9 @@ def after_collect_evidence(state: StudyState) -> str:
     return END if state.get("loop_outcome") else "evidence_gate"
 
 
+# 【证据门禁 - 纯代码不调模型】决定“证据够不够起草”。
+# has_evidence：只要有至少一条证据就放行去写答案；
+# retryable：完全没证据，且非讨论模式，且 refine_count < 1（最多补检索 1 次），且还有没试过的检索策略才允许重试。
 def evidence_gate(state: StudyState) -> dict[str, Any]:
     """确定性证据门禁（spec 11.6）：不调用模型，不接受模型“证据足够”的声明。"""
     packets = state.get("evidence_packets") or []
@@ -191,6 +196,9 @@ def after_evidence_gate(state: StudyState) -> str:
     return "insufficient_evidence"
 
 
+# 【校验后的三路分支】没错 -> 去套教学模式（apply_teaching_policy）；
+# 有错但不可修复（如引用哈希被篡改）或修复次数已满 -> 去兜底（失败或拒答）；
+# 可修复且未超次数（默认 max_repair_attempts=2） -> 去 repair_answer 修完再回到 validate_answer 复检。
 def after_validate(state: StudyState, max_repair_attempts: int) -> str:
     if not state.get("validation_errors"):
         return "apply_teaching_policy"
@@ -209,6 +217,11 @@ def after_maybe_propose_memory(state: StudyState) -> str:
 
 
 def after_ask_user(state: StudyState) -> str:
+    """ask_user 恢复后必须已解除上下文缺失；否则确定性拒答，不带病进入 Loop。"""
+    if state.get("context_failed"):
+        return "insufficient_evidence"
+    if state.get("mode") != StudyMode.COMPARE.value and not state.get("anchor"):
+        return "insufficient_evidence"
     return "load_learner_context"
 
 
@@ -438,6 +451,7 @@ def _structured_messages(state: StudyState, *, repair: bool = False) -> list[dic
     ]
 
 
+# 【结构化调用助手】强制不带工具（tools=[]），只让模型专心按 response_schema 输出 JSON，用于起草和修复阶段。
 async def _call_structured_model(
     runtime: GraphRuntime,
     state: StudyState,
@@ -483,6 +497,8 @@ async def _call_structured_model(
 def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
     settings = runtime.settings
 
+    # 【节点 1：意图分类】用确定性规则（就是代码判断，不额外花一次 LLM 调用）判定意图。
+    # 特别是 discussion_mode 只认服务端确认的 client_context.discussion_mode，模型自己在文本里说想闲聊不算数。
     async def classify_intent(state: StudyState) -> dict[str, Any]:
         mode = str(state.get("mode") or StudyMode.LOCATE.value)
         client_context = state.get("client_context") or {}
@@ -549,6 +565,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "context_candidates": [c.model_dump(mode="json") for c in resolved.candidates],
         }
 
+    # 【节点：向用户提问并挂起图】interrupt(info) 会抛出特殊控制流暂停图执行，把 info 保存到 checkpoint。
+    # 【核心机制】外部调 resume(Command(resume=用户选择)) 后，LangGraph 会从 ask_user 函数第一行重新执行，
+    # 这次 interrupt(info) 不再暂停而是直接返回用户传进来的值——所以 interrupt 之前的代码必须可重入、无副作用或副作用幂等。
     async def ask_user(state: StudyState) -> dict[str, Any]:
         prompt_text = (
             "请选择要对比的作者。"
@@ -572,16 +591,43 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             },
             dedupe_key=f"run.awaiting_confirmation:{runtime.run_id}:ask_user",
         )
-        choice = interrupt(info)
-        selected = str(choice or "")
-        if (
-            selected
-            and selected in set(state.get("missing") or [])
-            and state.get("mode") == StudyMode.COMPARE.value
+        resume_value = interrupt(info)
+        # resume API 传 {"decision": "select", "selected_choice": ...}；兼容裸字符串恢复值
+        if isinstance(resume_value, dict):
+            selected = str(resume_value.get("selected_choice") or "")
+        else:
+            selected = str(resume_value or "")
+        candidates = list(info["candidates"] or [])
+        candidate = next(
+            (
+                item
+                for item in candidates
+                if selected
+                and (item.get("block_id") or item.get("document_id"))
+                and selected in {item.get("block_id"), item.get("document_id")}
+            ),
+            None,
+        )
+        if candidate is None and selected:
+            candidate = next(
+                (item for item in candidates if item.get("author_key") == selected),
+                None,
+            )
+        if candidate is None:
+            return {
+                "context_failed": True,
+                "missing": list(state.get("missing") or ["anchor"]),
+                "anchor": state.get("anchor") if state.get("mode") == StudyMode.COMPARE.value else None,
+                "resumed_choice": selected,
+            }
+        if candidate.get("author_key") and not (
+            candidate.get("block_id") or candidate.get("document_id")
         ):
+            # 作者消歧候选：把真实 author_key 写回 scope，绝不写入字段名本身
             scope = BookScope.model_validate(state.get("scope") or {})
-            if selected not in scope.author_keys:
-                scope.author_keys = [*scope.author_keys, selected]
+            key = str(candidate["author_key"])
+            if key not in scope.author_keys:
+                scope.author_keys = [*scope.author_keys, key]
             return {
                 "context_failed": False,
                 "missing": [],
@@ -589,62 +635,43 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
                 "requested_authors": list(scope.author_keys),
                 "resumed_choice": selected,
             }
-        candidate = next(
-            (
-                item
-                for item in info["candidates"]
-                if selected in {item.get("block_id"), item.get("document_id")}
-            ),
-            None,
-        )
-        if candidate is None:
-            author_candidate = next(
-                (
-                    item
-                    for item in info["candidates"]
-                    if selected and item.get("author_key") == selected
-                ),
-                None,
-            )
-            if author_candidate is not None:
-                scope = BookScope.model_validate(state.get("scope") or {})
-                key = str(author_candidate["author_key"])
-                if key not in scope.author_keys:
-                    scope.author_keys = [*scope.author_keys, key]
-                return {
-                    "context_failed": False,
-                    "missing": [],
-                    "scope": scope.model_dump(mode="json"),
-                    "requested_authors": list(scope.author_keys),
-                    "resumed_choice": selected,
-                }
-            return {"context_failed": True, "missing": ["anchor"], "anchor": None}
         with _session() as session:
-            if candidate.get("block_id"):
-                anchor = ReadingAnchor(
-                    work_id=str(candidate.get("work_id") or ""),
-                    edition_id=str(candidate.get("edition_id") or ""),
-                    document_id=str(candidate.get("document_id") or ""),
-                    section_id=str(candidate.get("section_id") or ""),
-                    block_id=str(candidate["block_id"]),
-                )
+            try:
+                if candidate.get("block_id"):
+                    resolved = context_service.resolve_reading_context(
+                        session,
+                        anchor=ReadingAnchor(
+                            work_id=str(candidate.get("work_id") or ""),
+                            edition_id=str(candidate.get("edition_id") or ""),
+                            document_id=str(candidate.get("document_id") or ""),
+                            section_id=str(candidate.get("section_id") or ""),
+                            block_id=str(candidate["block_id"]),
+                        ),
+                    )
+                else:
+                    resolved = context_service.resolve_reading_context(
+                        session, document_id=str(candidate.get("document_id") or "")
+                    )
+            except ServiceError:
                 return {
-                    "context_failed": False,
-                    "anchor": anchor.model_dump(mode="json"),
+                    "context_failed": True,
+                    "missing": ["anchor"],
+                    "anchor": None,
                     "resumed_choice": selected,
                 }
-            try:
-                resolved = context_service.resolve_reading_context(
-                    session, document_id=str(candidate.get("document_id") or "")
-                )
-            except ServiceError:
-                return {"context_failed": True, "missing": ["anchor"], "anchor": None}
-            anchor = resolved.resolved_anchor
+        anchor = resolved.resolved_anchor
+        if anchor is None:
             return {
-                "context_failed": False,
-                "anchor": anchor.model_dump(mode="json") if anchor else None,
+                "context_failed": True,
+                "missing": ["anchor"],
+                "anchor": None,
                 "resumed_choice": selected,
             }
+        return {
+            "context_failed": False,
+            "anchor": anchor.model_dump(mode="json"),
+            "resumed_choice": selected,
+        }
 
     async def load_learner_context(state: StudyState) -> dict[str, Any]:
         try:
@@ -718,6 +745,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "missing": [],
         }
 
+    # 【宏观图与微观 Loop 的嵌套】这个节点内部才真正跑前面讲的 AgentLoop（模型<->工具多轮取证）。
+    # 如果 Loop 提前失败/取消/缺上下文（loop_outcome 非空），后面的证据门禁和起草都跳过，直接进终态收尾。
     async def run_agent_loop(state: StudyState) -> dict[str, Any]:
         if runtime.gateway is None:
             return {
@@ -830,6 +859,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "loop_outcome": None,
         }
 
+    # 【节点：汇总证据包】按本次收集到的 span_id 回数据库构建 EvidencePacket（按作者分组、算 coverage）。
+    # 若发现 Span 哈希校验不过，立刻写 loop_outcome 失败并终止，绝不带着被篡改的原文往下走。
     async def collect_evidence(state: StudyState) -> dict[str, Any]:
         span_ids = list(state.get("evidence") or [])
         scope = BookScope.model_validate(state.get("scope") or {})
@@ -863,9 +894,13 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
     async def run_evidence_gate(state: StudyState) -> dict[str, Any]:
         return evidence_gate(state)
 
+    # 【补检索循环 refine】和后面的“修答案循环 repair”区分开：refine 解决的是“没检索到证据”（refine_count+1），
+    # 回到 run_agent_loop 重新取证，并在提示里提醒换检索策略（exhausted_strategies 保证已失败的检索方式不会原样再试）。
     async def refine_retrieval(state: StudyState) -> dict[str, Any]:
         return {"refine_count": int(state.get("refine_count") or 0) + 1}
 
+    # 【结构化起草】先白捡一次：如果 Loop 最后那段话本身已经是合法 StudyAnswer JSON，直接 parse 成功省掉一次模型调用！
+    # 只有当 Loop 输出的是自然语言散文时，才再调一次模型（_call_structured_model）把内容改写成 StudyAnswer JSON。
     async def draft_structured_answer(state: StudyState) -> dict[str, Any]:
         draft = state.get("agent_draft") or {}
         raw = str(draft.get("content") or "")
@@ -900,6 +935,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "draft_raw": content,
         }
 
+    # 【确定性校验】validate_answer 是纯函数（不花 token、不调模型）：查 Pydantic 结构之外的证据白名单、作者归属、
+    # 教学模式防泄露、版本冲突等规则，产出 validation_errors 和 unfixable（是否不可修复）。
     async def validate_answer_node(state: StudyState) -> dict[str, Any]:
         attempt = int(state.get("retry_count") or 0) + 1
         answer_dict = state.get("answer")
@@ -951,6 +988,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "unfixable": unfixable,
         }
 
+    # 【修复循环 repair】把上一次的错误原因和草稿一起喂回模型让它重新输出 JSON，retry_count+1。
+    # 【面试批判点】_call_structured_model 里 tools=[]，所以 repair 阶段不能再调 read_span 补读新证据；
+    # 如果失败原因是“引用了库内存在但本次没读过的 Span”，模型只能改引已有证据或删掉该 Claim，不能真的去补 read_span。
     async def repair_answer(state: StudyState) -> dict[str, Any]:
         answer, content = await _call_structured_model(
             runtime, state, phase="repair_answer", repair=True
@@ -978,6 +1018,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "retry_count": int(state.get("retry_count") or 0) + 1,
         }
 
+    # 【组装最终交付】渲染 citations（引文卡片）、按教学模式组装 teaching 字段与 final_payload，并发送 answer.ready(validated=True)。
+    # 走到这里的答案是经过 validate_answer 全绿验证的，和 Loop 直接出来的草稿有本质区别。
     async def apply_teaching_policy(state: StudyState) -> dict[str, Any]:
         answer = StudyAnswer.model_validate(state["answer"])
         packets = _packets(state)
@@ -1044,6 +1086,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "teaching": final_payload.get("teaching"),
         }
 
+    # 【记忆提案兜底】Loop 里模型已主动调过 propose_memory_write 就优先用；否则如果用户明确说了“保存/记住”等关键词，
+    # 用确定性 ID（proposal_{run_id}_1）幂等创建 pending 提案。确定性 ID 保证图重放时不会插出两条一样的提案。
     async def maybe_propose_memory(state: StudyState) -> dict[str, Any]:
         # M17 修复：Loop 内 `propose_memory_write` 已写入的 pending 提案优先进入确认中断，
         # 不得再被下面的 open_question 规则提案覆盖/忽略。
@@ -1123,6 +1167,9 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
         ).model_dump(mode="json")
         return {"memory_proposal_ids": [proposal_id], "interrupt": info}
 
+    # 【节点：等待用户审批记忆】同样用 interrupt 挂起。恢复后根据 decision 执行：
+    # approve（批准）/ edit_approve（改后批准）/ reject（拒绝）。
+    # run.awaiting_confirmation 事件带固定 dedupe_key，防止节点从头重放时重复发事件。
     async def await_confirmation(state: StudyState) -> dict[str, Any]:
         info = state.get("interrupt") or InterruptInfo(
             kind="await_confirmation",
@@ -1215,6 +1262,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
             "citations_evidence": [],
         }
 
+    # 【诚实兜底】哈希/Span 损坏走 terminal_error_code -> 最终映射为 Run failed；
+    # 其他证据不足/修复耗尽的情况不硬编答案，而是转成 insufficient_evidence（礼貌拒答并说明缺什么）。
     async def failed_or_abstain(state: StudyState) -> dict[str, Any]:
         details = state.get("validation_details") or []
         codes = [str(item.get("code")) for item in details]
@@ -1286,6 +1335,8 @@ def _make_nodes(runtime: GraphRuntime) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+# 【可观测性】给每个节点包一层装饰器：记录节点开始/结束/状态写入 graph_trace.jsonl（独立文件），
+# 写 trace 失败只打 warning 绝不影响主流程。注意 graph_trace 不进 agent_events 表，避免污染前端事件流。
 def _traced(name: str, fn: Any, runtime: GraphRuntime) -> Any:
     async def wrapper(state: StudyState) -> dict[str, Any]:
         attempt = int(state.get("retry_count") or 0)
@@ -1324,6 +1375,10 @@ def _traced(name: str, fn: Any, runtime: GraphRuntime) -> Any:
     return wrapper
 
 
+# 【构图总览】先 add_node 注册节点，再 add_edge 连死固定流向，用 add_conditional_edges 把上面的路由函数接上去。
+# 主链路：classify_intent -> resolve_context -> load_learner_context -> resolve_scope -> run_agent_loop
+# -> collect_evidence -> evidence_gate -> draft_structured_answer -> validate_answer -> apply_teaching_policy
+# -> maybe_propose_memory -> [await_confirmation] -> checkpoint -> END。两条循环边：refine（回 Loop）和 repair（回校验）。
 def build_study_graph(runtime: GraphRuntime) -> StateGraph:
     nodes = _make_nodes(runtime)
     max_repair = runtime.settings.agent_max_repair_attempts
@@ -1344,7 +1399,10 @@ def build_study_graph(runtime: GraphRuntime) -> StateGraph:
     graph.add_conditional_edges(
         "ask_user",
         after_ask_user,
-        {"load_learner_context": "load_learner_context"},
+        {
+            "load_learner_context": "load_learner_context",
+            "insufficient_evidence": "insufficient_evidence",
+        },
     )
     graph.add_edge("load_learner_context", "resolve_scope")
     graph.add_conditional_edges(
@@ -1489,6 +1547,8 @@ async def run_graph(
             runtime.trace.write(node=node, event="graph.node.resume", status="ok")
             result = await compiled.ainvoke(Command(resume=resume_value), config)
         else:
+            # 【断点续跑原理】首次运行传初始 state（用 to_checkpoint_state 先过一遍裁剪）；恢复时传 Command(resume=resume_value)。
+            # 靠 config 里的 thread_id（这里等于 run_id）在同一个 checkpoints.db 文件里定位这个 Run 的快照，进程重启也能找回。
             result = await compiled.ainvoke(to_checkpoint_state(state or StudyState()), config)
 
     interrupts = result.get("__interrupt__") if isinstance(result, dict) else None

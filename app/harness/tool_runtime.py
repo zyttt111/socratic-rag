@@ -57,6 +57,8 @@ logger = logging.getLogger("app.harness.tool")
 Permission = Literal["read_only", "proposal"]
 
 # spec 9.4 的 retryable 判定表（A.9 D31）。
+# 【安全与口径】哪些错误码算“暂时性、可重试”，由服务端这张表硬编码决定，绝不采信模型自己声称“可以再试”。
+# 注意：这里的 retryable 是告诉模型/上层“换条件再试可能成功”，框架不会傻乎乎地原地自动重跑业务工具。
 RETRYABLE_CODES: frozenset[str] = frozenset(
     {
         "DOCUMENT_NOT_READY",
@@ -107,6 +109,8 @@ class ToolSpec:
     permission: Permission
     handler: Handler
 
+    # 【小白导读】把工具的 Pydantic 参数模型转成 OpenAI function calling 需要的 JSON Schema（name/description/parameters）。
+    # 工具的 args_model 普遍设置 extra='forbid'，模型多编一个字段都会被拒绝。
     def json_schema(self) -> dict[str, Any]:
         return {
             "type": "function",
@@ -184,6 +188,8 @@ def _search_limit(args: SearchArgs, settings: Settings) -> int:
     return args.limit if args.limit is not None else settings.retrieval_limit
 
 
+# 【小白导读】全项目 8 个工具的注册表：7 个 read_only 只读工具 + 1 个 proposal 权限的记忆提案工具。
+# 模型永远看不到“直接写正式记忆”的工具；写记忆只能先生成 pending 提案等人批准。
 def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSpec]:
     """M9 工具注册表：只包装 M8 已完成的六个确定性服务（A.9 D35）。"""
     settings = settings or get_settings()
@@ -424,6 +430,8 @@ class ToolRuntime:
         self.close()
 
     # -------------------------------------------------------------- execute
+    # 【小白导读】工具执行总闸门。模型返回的 tool_call 只是“调用申请”，真正的执行权在这里。
+    # 固定安检顺序：工具存在 -> allowed_tools 白名单 -> 取消检查 -> Pydantic 参数校验 -> 发 started 事件 -> 两阶段超时执行。
     async def execute(
         self,
         name: str,
@@ -458,6 +466,8 @@ class ToolRuntime:
             self._emit_finished(name, result, 0, context)
             return result
 
+        # 【防注入细节】参数校验失败时 _validation_details 只回传字段位置 loc / 错误类型 type，不回显模型传入的参数原文，
+        # 既节省 token 又避免脏数据进入日志或后续提示词。
         try:
             args = spec.args_model.model_validate(arguments or {})
         except ValidationError as exc:
@@ -467,6 +477,7 @@ class ToolRuntime:
             self._emit_finished(name, result, 0, context)
             return result
 
+        # 【最小暴露原则】事件里只记录参数名列表 argument_keys，不记录参数值，防止敏感内容随事件落盘。
         self._emit("tool.started", {
             "name": name,
             "argument_keys": sorted(arguments or {}),
@@ -475,18 +486,39 @@ class ToolRuntime:
         started_wait = self._submit_start(spec, args, context)
         timeout = self.timeout_seconds or self.effective_settings.tool_timeout_seconds
 
-        # 阶段 1：等待线程真正开始执行；排队过久即 TIMEOUT。
-        if not await asyncio.to_thread(started_wait.started.wait, timeout):
-            started_wait.future.add_done_callback(self._late_callback(name, "started"))
-            result = self._error(ToolError(code="TIMEOUT", message="工具等待执行超时。", retryable=True, details={"stage": "started"}))
-            elapsed_ms = int((time.monotonic() - started_at) * 1000)
-            self._emit_finished(name, result, elapsed_ms, context)
-            return result
+        # 【两阶段超时 - 第 1 阶段：排队】工具跑在线程池里，池满时会先排队。
+        # 这里等 worker 线程把 started 事件置位；排队超过 timeout 或用户取消就立刻返回，并挂 _late_callback 处理迟到结果。
+        # 【面试改进点】阶段 1 和阶段 2 各自独立计满一个 timeout，最坏总等待接近 2*timeout（默认约 60s）；
+        # 更严谨的做法是用一个统一的绝对 deadline（如 time.monotonic() + timeout）贯穿两阶段。
+        # 阶段 1：等待线程真正开始执行；排队过久即 TIMEOUT，等待期间响应取消。
+        deadline_started = time.monotonic() + timeout
+        while not started_wait.started.is_set():
+            if token is not None and token.cancelled:
+                started_wait.future.add_done_callback(self._late_callback(name, "started"))
+                result = self._error(ToolError(code="CANCELLED", message="用户已取消。"))
+                elapsed_ms = int((time.monotonic() - started_at) * 1000)
+                self._emit_finished(name, result, elapsed_ms, context)
+                return result
+            if time.monotonic() >= deadline_started:
+                started_wait.future.add_done_callback(self._late_callback(name, "started"))
+                result = self._error(ToolError(code="TIMEOUT", message="工具等待执行超时。", retryable=True, details={"stage": "started"}))
+                elapsed_ms = int((time.monotonic() - started_at) * 1000)
+                self._emit_finished(name, result, elapsed_ms, context)
+                return result
+            await asyncio.sleep(self.poll_interval_seconds)
 
-        # 阶段 2：等待执行完成；超时后不取消线程，只放弃回填。
+        # 【两阶段超时 - 第 2 阶段：执行】asyncio.shield 保护底层 future 不被短周期 wait_for 取消掉；
+        # 每次只等 poll_interval_seconds 就醒来检查一次 token.cancelled，实现“执行中也能及时响应取消”。
+        # 阶段 2：等待执行完成；超时或取消后不杀线程，只放弃回填。
         try:
             deadline = time.monotonic() + timeout
             while True:
+                if token is not None and token.cancelled:
+                    started_wait.future.add_done_callback(self._late_callback(name, "executed"))
+                    result = self._error(ToolError(code="CANCELLED", message="用户已取消。"))
+                    elapsed_ms = int((time.monotonic() - started_at) * 1000)
+                    self._emit_finished(name, result, elapsed_ms, context)
+                    return result
                 try:
                     data = await asyncio.wait_for(
                         asyncio.shield(started_wait.future), self.poll_interval_seconds
@@ -514,6 +546,8 @@ class ToolRuntime:
             self._emit_finished(name, result, elapsed_ms, context)
             return result
 
+        # 【上下文保护】工具结果超过 tool_result_max_chars（默认 30000 字符）直接判失败回填错误，
+        # 绝不把超长原文塞进模型上下文窗口（防止上下文爆炸与成本失控）。
         if data is None:
             data = {}
         try:
@@ -543,6 +577,12 @@ class ToolRuntime:
         future = loop.run_in_executor(self._executor, self._run_in_thread, spec, args, context, started)
         return _Submitted(started=started, future=future)
 
+    # 【线程与数据库隔离】在独立 worker 线程里执行同步 SQLAlchemy 操作：
+    # 1) 每次新建独立 Session，绝不跨线程共享 Session（SQLAlchemy Session 非线程安全）；
+    # 2) 成功 commit，异常 rollback 并用 _WorkerError 包裹原异常跨线程带回；
+    # 3) finally 关闭 Session 并清理 ContextVar。
+    # 【面试考点】Python 无法安全强杀运行中的线程，所以超时只是主协程不等它了，线程仍会跑完；
+    # 这正是工具必须设计成只读或幂等写的原因——迟到结果由 _late_callback 吞掉，不写回给模型。
     def _run_in_thread(
         self, spec: ToolSpec, args: BaseModel, context: ToolContext, started: threading.Event
     ) -> Any:
@@ -587,7 +627,7 @@ class ToolRuntime:
         def callback(fut: Any) -> None:
             try:
                 fut.result()
-            except Exception:  # noqa: BLE001 - 迟到结果永远不再回填
+            except BaseException:  # noqa: BLE001 - 迟到结果或取消异常都永远不再回填
                 logger.info("迟到工具调用失败：%s (%s)", name, stage)
             else:
                 logger.info("迟到工具调用完成（结果已丢弃）：%s (%s)", name, stage)
@@ -631,6 +671,8 @@ class _WorkerError(Exception):
         self.inner = inner
 
 
+# 【权限收敛】按教学模式裁剪模型可见、可调的工具集；例如 compare 模式直接禁用 propose_memory_write，
+# 从源头减少跨作者对比时误写学习者记忆的风险（纵深防御：prompt 约束 + 网关白名单双重保险）。
 def mode_allows_tool(mode: StudyMode, spec: ToolSpec) -> bool:
     """M15 权限：读工具在所有模式可用；记忆提案工具只在阅读/教学模式可用（compare 不可用）。"""
     if spec.permission == "proposal":

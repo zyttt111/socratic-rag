@@ -37,6 +37,8 @@ class TeachingValidationContext:
     requested_authors: tuple[str, ...] = ()
 
 # 明确请求直接解释 → 退出苏格拉底模式（12.3）。
+# 【苏格拉底退出与提示级别关键词】用户说“直接解释/直接给答案”等明确短语时立即退出提问引导；
+# “下一段/继续/后文”等短语用来识别用户是否在请求精读推进。
 SOCRATIC_EXIT_PHRASES = (
     "直接解释",
     "直接讲解",
@@ -68,6 +70,8 @@ def is_continuation_request(query: str) -> bool:
     return any(phrase in (query or "") for phrase in CONTINUATION_PHRASES)
 
 
+# 【hint_level 状态机 0~4】首次回合为 0；之后每次请求自然 +1，封顶 4；一旦退出或明确请求直接解释则直接到 4 并标记 socratic_exited。
+# 【防作弊】hint_level 权威值由后端根据该会话历史 Run 推导，客户端传来的 hint_level 不能跳级（防止恶意前端一上来要 level=4 答案）。
 def resolve_socratic_hint(
     *,
     previous_hint_level: int | None,
@@ -147,6 +151,8 @@ def close_read_next_passage(session: Session, anchor: ReadingAnchor | None) -> b
     return close_read_next_block_id(session, anchor) is not None
 
 
+# 【服务端权威教学上下文】每次 Run 启动前在服务端算好：Socratic 算 hint_level，Close Read 查同文档同 source_role 的下一正文 Block，
+# Compare 记录点名作者。传进 Loop 上下文与最终校验器，形成前后一致的双保险。
 def teaching_context_for_run(
     session: Session,
     *,

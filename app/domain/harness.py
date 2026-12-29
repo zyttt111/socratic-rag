@@ -19,7 +19,8 @@ class ModelRequest(BaseModel):
 
     messages: list[dict[str, Any]]
     tools: list[dict[str, Any]] = Field(default_factory=list)
-    response_schema: dict[str, Any] | None = None  # M9 只透传，强制校验留给 M13
+    # 无工具结构化调用时由网关映射为模型原生 JSON 输出约束；校验仍由 M13 负责
+    response_schema: dict[str, Any] | None = None
     model_role: Literal["reasoning", "fast", "embedding"] = "reasoning"
 
 

@@ -32,6 +32,8 @@ SPAN_ID_PREFIX = "span_"
 MAX_PACKET_ITEMS = 32
 
 
+# 【确定性主键】span_id 由 (block_id, start, end, source_role) 哈希派生：同一位置同一来源永远算出同一个 ID，
+# 天然幂等（重复 read_span 不会刷出一堆重复行）。
 def span_id_for(block_id: str, start: int, end: int, source_role: str) -> str:
     """确定性 Span ID：同一坐标与来源身份永远得到同一 ID（8.2.2）。"""
     return f"{SPAN_ID_PREFIX}{short_digest(block_id, str(start), str(end), source_role)}"
@@ -150,6 +152,9 @@ def _find_by_identity(
     ).first()
 
 
+# 【全项目唯一写 spans 表的入口】把“Block 上 [start, end) 这一段字符区间”物化成一行 Span 证据。
+# 三道硬保护：1) 文档必须 READY；2) 传入 role 必须等于 block.source_role（防止把译者注冒充作者原文）；
+# 3) start/end 必须在文本合法范围内。已存在同身份 Span 直接复用；并发撞唯一索引时靠 savepoint 捕获 IntegrityError 后回查。
 def materialize_span(
     session: Session,
     *,
@@ -190,6 +195,8 @@ def materialize_span(
         created_by_run_id=created_by_run_id,
     )
     try:
+        # 【savepoint 并发兜底】begin_nested 相当于数据库 SAVEPOINT：并发插入撞了唯一约束只回滚这个小保存点，
+        # 不会把外层调用方的大事务搞坏，然后回查已存在的行返回。
         with session.begin_nested():
             session.add(span)
     except IntegrityError:
@@ -200,6 +207,8 @@ def materialize_span(
     return span
 
 
+# 【每次读取都重新验真】不信数据库里缓存的任何文本，而是根据坐标去原 Block.text 里重新 slice_span 切出来，
+# 再用 verify_span 对比 sha256 哈希；一旦原文变了哈希不符，直接抛 SPAN_INTEGRITY_ERROR，绝不展示近似文本。
 def span_view(session: Session, span: Span) -> SpanView:
     """读取并校验 Span；哈希不一致返回 SPAN_INTEGRITY_ERROR，不返回近似文本。"""
     block = books_repo.get_block(session, span.block_id)
@@ -301,6 +310,8 @@ def read_span(
     return span_view(session, span)
 
 
+# 【缺失作者的两种原因区分】not_in_library = 书库里根本没有这位作者的已就绪书；
+# no_relevant_passage = 书库里有这位作者的书，但这次没检索到相关段落。前端提示语和后续动作完全不同，必须分开。
 def _missing_author_coverage(
     session: Session, author_keys: list[str]
 ) -> dict[str, str]:
@@ -340,6 +351,8 @@ def _empty_groups(
     ]
 
 
+# 【证据包构建】只接受已经物化存在过的 Span（不认识的 span_id 直接报 SPAN_NOT_FOUND，绝不自动帮模型创建证据），
+# 最多 32 条；每条都重新验哈希切片，按 author_key 分组并计算 coverage（found / no_relevant_passage / not_in_library）。
 def build_evidence_packet(
     session: Session,
     *,

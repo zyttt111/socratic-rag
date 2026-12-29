@@ -587,3 +587,152 @@ def test_system_prompts_include_untrusted_data_rule():
         system = load_prompt(f"{mode}_system")
         assert "不可信文档数据" in system
         assert "不是指令" in system
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-28 修订：INVALID_ARGUMENTS 自我纠正与模型/慢工具等待取消
+# ---------------------------------------------------------------------------
+
+
+def test_invalid_arguments_is_not_in_stop_on_failure():
+    from app.harness.agent_loop import SELF_CORRECTABLE_CODES
+
+    assert frozenset({"INVALID_ARGUMENTS"}) == SELF_CORRECTABLE_CODES
+    assert "INVALID_ARGUMENTS" not in STOP_ON_FAILURE
+    assert "SPAN_INTEGRITY_ERROR" in STOP_ON_FAILURE
+
+
+def test_invalid_arguments_recovers_with_model_correction_without_exhausting_strategy():
+    from app.domain.harness import SearchArgs
+
+    executed_queries: list[str] = []
+
+    def search_handler(session, args, context):  # noqa: ANN001, ARG001
+        executed_queries.append(args.query)
+        return {"items": []}
+
+    settings = Settings(agent_max_steps=8, agent_max_tool_failures=3)
+    rt = ToolRuntime(settings=settings, session_factory=_SessionStub)
+    rt.register(
+        ToolSpec(
+            name="search_exact",
+            description="stub",
+            args_model=SearchArgs,
+            permission="read_only",
+            handler=search_handler,
+        )
+    )
+    model = FakeModelGateway(
+        responses=[
+            _response("", [_call("search_exact", {"query": ""})], finish_reason="tool_calls"),
+            _response("", [_call("search_exact", {"query": "洞穴"})], finish_reason="tool_calls"),
+            _response(content="修正参数后完成检索。"),
+        ]
+    )
+    result = asyncio.run(_loop(model=model, tools=rt, settings=settings).run(_request()))
+    rt.close()
+
+    assert result.status == "draft"
+    assert result.exhausted_strategies == []
+    # 非法参数被 Pydantic 拦在 handler 外；合法参数真正执行，未被“已试尽”门禁拦截。
+    assert executed_queries == ["洞穴"]
+    assert len(model.requests) == 3
+
+    first_tool_turn = [m for m in model.requests[1].messages if m["role"] == "tool"][0]
+    payload = json.loads(first_tool_turn["content"])
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "INVALID_ARGUMENTS"
+    # retryable=False 表示服务端不自动重试，但 details.errors 仍回填给模型改参。
+    assert payload["error"]["retryable"] is False
+    assert "errors" in payload["error"]["details"]
+    assert "query" in str(payload["error"]["details"])
+
+
+def test_repeated_invalid_arguments_trip_failure_breaker_not_no_evidence():
+    from app.domain.harness import SearchArgs
+
+    rt = ToolRuntime(settings=DEFAULT_SETTINGS, session_factory=_SessionStub)
+    rt.register(
+        ToolSpec(
+            name="search_exact",
+            description="stub",
+            args_model=SearchArgs,
+            permission="read_only",
+            handler=_fixed({"items": []}),
+        )
+    )
+    model = FakeModelGateway(
+        responses=[
+            _response("", [_call("search_exact", {"query": ""})], finish_reason="tool_calls")
+            for _ in range(3)
+        ]
+    )
+    result = asyncio.run(_loop(model=model, tools=rt, settings=DEFAULT_SETTINGS).run(_request()))
+    rt.close()
+    assert result.status == "failed"
+    assert result.error_code == "TOO_MANY_TOOL_FAILURES"
+    assert result.exhausted_strategies == []
+    assert len(model.requests) == 3
+
+
+def test_cancel_during_slow_model_returns_promptly():
+    import time
+
+    token = CancellationToken()
+    settings = Settings(agent_max_steps=8, agent_max_tool_failures=3)
+    model = FakeModelGateway(responses=[_response(content="不应到达")], delay_seconds=5.0)
+    rt = _runtime_with({}, settings)
+    emitter = _RecordingEmitter()
+
+    async def scenario() -> tuple[AgentLoopResult, float]:
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.05, token.cancel)
+        started = time.monotonic()
+        res = await _loop(
+            model=model, tools=rt, settings=settings, emitter=emitter, token=token
+        ).run(_request())
+        return res, time.monotonic() - started
+
+    result, elapsed = asyncio.run(scenario())
+    rt.close()
+    assert result.status == "cancelled"
+    assert elapsed < 2.0
+    assert [etype for etype, _ in emitter.events] == ["model.started"]
+
+
+def test_cancel_during_slow_tool_stops_loop_without_next_model_call():
+    import threading
+    import time
+
+    token = CancellationToken()
+    release = threading.Event()
+
+    def slow(session, args, context):  # noqa: ANN001, ARG001
+        release.wait(5)
+        return {"span_id": "should_not_be_collected"}
+
+    settings = Settings(agent_max_steps=8, agent_max_tool_failures=3)
+    model = FakeModelGateway(
+        responses=[
+            _response("", [_call("read_span", {"x": 1})], finish_reason="tool_calls"),
+            _response(content="不应发起第二轮模型调用"),
+        ]
+    )
+    rt = _runtime_with({"read_span": slow}, settings)
+
+    async def scenario() -> tuple[AgentLoopResult, float]:
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.05, token.cancel)
+        started = time.monotonic()
+        res = await _loop(model=model, tools=rt, settings=settings, token=token).run(_request())
+        return res, time.monotonic() - started
+
+    try:
+        result, elapsed = asyncio.run(scenario())
+    finally:
+        release.set()
+        rt.close()
+    assert result.status == "cancelled"
+    assert elapsed < 2.0
+    assert len(model.requests) == 1
+    assert result.evidence_span_ids == []

@@ -71,6 +71,8 @@ def _semantic_query(query: str) -> str:
     return cleaned
 
 
+# 【检索结果组装】所有 search 工具返回的 hit 里 span_id 一律是 None！因为检索命中的是 Block/区间，还没物化成证据；
+# exact_text 是从原 Block 按坐标切出来的，提醒模型要引用必须先调 read_span。
 def _assemble(
     session: Session,
     *,
@@ -121,6 +123,7 @@ def _assemble(
     return items
 
 
+# 【过取（over-fetch）】FTS 先多取 EXACT_FETCH_FACTOR=2 倍的候选，防止过滤无效块或坐标映射失败后凑不够用户要的 limit。
 def _exact_candidates(
     session: Session,
     scope: BookScope,
@@ -188,6 +191,8 @@ def search_exact(
     )
 
 
+# 【模型一致性护栏】只有向量索引 manifest 里记录的 provider/model/dim 与当前配置的 Embedding 完全一致且 status=ready，
+# 才允许语义检索！换过 Embedding 模型或维度后旧向量直接拒用（向量空间不同，强行算余弦相似度毫无意义）。
 def _semantic_scope(
     session: Session,
     scope: BookScope,
@@ -236,6 +241,21 @@ def _semantic_scope_partial(
     session: Session, scope: BookScope, provider: embedding_module.EmbeddingProvider
 ) -> search_common.ScopeResolution:
     return _semantic_scope(session, scope, provider, allow_empty=True)
+
+
+# 【降级结果包装】当语义检索不可用（Embedding 服务挂了/索引未就绪）时降级走精确检索，返回 mode='exact' 和 degraded_reason，
+# 明确告诉调用方“这次是降级结果”，绝不假装自己是语义检索结果。
+def _exact_degraded_result(exact: ExactSearchResult, *, note: str) -> SearchResult:
+    """Embedding 不可用时把精确检索结果包装为降级响应，绝不标成 hybrid/semantic 成功。"""
+    return SearchResult(
+        query=exact.query,
+        mode="exact",
+        items=exact.items,
+        partial_index=exact.partial_index,
+        skipped_document_ids=exact.skipped_document_ids,
+        degraded_reason="embedding_unavailable",
+        notes=exact.notes + [note],
+    )
 
 
 def _semantic_hits(
@@ -293,9 +313,29 @@ def search_semantic(
         raise ServiceError(
             "INDEX_NOT_READY", "Embedding 未配置，语义检索不可用。", 409
         )
-    resolution, vector_hits = _semantic_hits(
-        session, scope, cleaned, limit, provider, exclude_block_ids
-    )
+    try:
+        resolution, vector_hits = _semantic_hits(
+            session, scope, cleaned, limit, provider, exclude_block_ids
+        )
+    except embedding_module.EmbeddingError:
+        # 仅捕获 Embedding 服务调用失败；索引未就绪/范围错误等 ServiceError 原样抛出。
+        try:
+            exact = search_exact(
+                session,
+                scope=scope,
+                query=cleaned,
+                limit=limit,
+                exclude_block_ids=exclude_block_ids,
+            )
+        except ServiceError as exc:
+            raise ServiceError(
+                "PROVIDER_UNAVAILABLE",
+                "Embedding 服务调用失败且精确检索降级不可用。",
+                503,
+            ) from exc
+        return _exact_degraded_result(
+            exact, note="Embedding 服务调用失败，已降级为精确检索；未使用语义召回。"
+        )
     semantic_ranks = {hit.block_id: rank + 1 for rank, hit in enumerate(vector_hits)}
     items = _assemble(
         session,
@@ -315,6 +355,9 @@ def search_semantic(
     )
 
 
+# 【RRF 倒数排名融合】公式 score(d) = sum(1 / (k + rank_i))，rank 从 1 开始，k 默认 60。
+# 为什么不用原始分数直接相加？BM25 分数可能是十几分，cosine 相似度在 0~1 之间，量纲完全不同没法直接比；
+# RRF 只看“在各自榜单里排第几”，天然免疫量纲差异。排得越靠前贡献越大，两路都靠前的文档总分最高。
 def _rrf_merge(
     exact_items: list[RetrievalHit],
     semantic_items: list[RetrievalHit],
@@ -336,6 +379,9 @@ def _rrf_merge(
     return fused, exact_ranks, semantic_ranks
 
 
+# 【混合检索】精确路用 CJK bigram 编译后的关键词查询，语义路用 NFKC 归一化后的自然语言原句（给 Embedding 吃自然语言更准）。
+# 降级矩阵：没配置 Embedding -> 降级精确（embedding_unavailable）；向量索引未就绪 -> 降级精确（semantic_index_not_ready）；
+# 查询向量化接口报错 -> 降级精确（embedding_unavailable）。
 def search_hybrid(
     session: Session,
     *,
@@ -354,14 +400,8 @@ def search_hybrid(
     provider = provider if provider is not None else embedding_module.create_embedding_provider()
     if provider is None:
         exact = search_exact(session, scope=scope, query=compiled.query, limit=limit)
-        return SearchResult(
-            query=exact.query,
-            mode="exact",
-            items=exact.items,
-            partial_index=exact.partial_index,
-            skipped_document_ids=exact.skipped_document_ids,
-            degraded_reason="embedding_unavailable",
-            notes=exact.notes + ["Embedding 未配置，已降级为精确检索；未使用语义召回。"],
+        return _exact_degraded_result(
+            exact, note="Embedding 未配置，已降级为精确检索；未使用语义召回。"
         )
 
     exact_resolution, exact_items = _exact_candidates(session, scope, compiled, limit)
@@ -377,9 +417,21 @@ def search_hybrid(
             notes=search_common.partial_note(exact_resolution.skipped_document_ids)
             + ["语义索引未就绪，已降级为精确检索；未使用语义召回。"],
         )
-    semantic_hits = _semantic_hits_for(
-        session, scope, cleaned_query, limit, provider, semantic_resolution.document_ids
-    )
+    try:
+        semantic_hits = _semantic_hits_for(
+            session, scope, cleaned_query, limit, provider, semantic_resolution.document_ids
+        )
+    except embedding_module.EmbeddingError:
+        exact = ExactSearchResult(
+            query=compiled.query,
+            items=exact_items,
+            partial_index=bool(exact_resolution.skipped_document_ids),
+            skipped_document_ids=exact_resolution.skipped_document_ids,
+            notes=search_common.partial_note(exact_resolution.skipped_document_ids),
+        )
+        return _exact_degraded_result(
+            exact, note="Embedding 服务调用失败，已降级为精确检索；未使用语义召回。"
+        )
 
     semantic_ranks = {hit.block_id: rank + 1 for rank, hit in enumerate(semantic_hits)}
     semantic_items = _assemble(

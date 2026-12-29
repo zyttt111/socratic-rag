@@ -387,3 +387,101 @@ def test_mode_allows_tool_proposal_only_in_reading_modes():
     assert mode_allows_tool(StudyMode.CLOSE_READ, proposal) is True
     assert mode_allows_tool(StudyMode.SOCRATIC, proposal) is True
     assert mode_allows_tool(StudyMode.COMPARE, proposal) is False
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-28 修订：工具等待期间及时响应取消
+# ---------------------------------------------------------------------------
+
+
+def test_cancel_during_executed_stage_returns_cancelled_promptly():
+    settings = Settings(tool_timeout_seconds=5)
+    release = threading.Event()
+
+    def slow_handler(session, args, context):  # noqa: ANN001, ARG001
+        release.wait(5)
+        return {"done": True}
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    rt = ToolRuntime(settings=settings, poll_interval_seconds=0.01, session_factory=_SessionStub)
+    rt.event_sink = lambda event_type, payload: events.append((event_type, payload))
+    rt.register(
+        ToolSpec(
+            name="sleepy",
+            description="d",
+            args_model=ReadNeighborsArgs,
+            permission="read_only",
+            handler=slow_handler,
+        )
+    )
+    token = CancellationToken()
+
+    async def scenario() -> tuple[Any, float]:
+        asyncio.get_running_loop().call_later(0.05, token.cancel)
+        started = time.monotonic()
+        result = await rt.execute(
+            "sleepy",
+            {"document_id": "d", "block_id": "b"},
+            context=ToolContext(settings=settings),
+            cancel_token=token,
+        )
+        return result, time.monotonic() - started
+
+    try:
+        result, elapsed = asyncio.run(scenario())
+    finally:
+        release.set()
+        rt.close()
+
+    assert result.ok is False
+    assert result.error.code == "CANCELLED"
+    assert elapsed < 2.0
+    finished = [payload for event, payload in events if event == "tool.finished"]
+    assert len(finished) == 1
+    assert finished[0]["code"] == "CANCELLED"
+
+
+def test_cancel_while_queued_for_worker_returns_cancelled_promptly():
+    settings = Settings(tool_timeout_seconds=5)
+    release = threading.Event()
+
+    def slow_handler(session, args, context):  # noqa: ANN001, ARG001
+        release.wait(5)
+        return {"done": True}
+
+    rt = ToolRuntime(
+        settings=settings, poll_interval_seconds=0.01, max_workers=1, session_factory=_SessionStub
+    )
+    rt.register(
+        ToolSpec(
+            name="sleepy",
+            description="d",
+            args_model=ReadNeighborsArgs,
+            permission="read_only",
+            handler=slow_handler,
+        )
+    )
+    args = {"document_id": "d", "block_id": "b"}
+    context = ToolContext(settings=settings)
+    token = CancellationToken()
+
+    async def scenario() -> tuple[Any, float]:
+        first = asyncio.create_task(rt.execute("sleepy", args, context=context))
+        await asyncio.sleep(0.05)  # 第一个调用占住唯一 worker，第二个进入排队等待 started
+        asyncio.get_running_loop().call_later(0.05, token.cancel)
+        started = time.monotonic()
+        second = await rt.execute("sleepy", args, context=context, cancel_token=token)
+        elapsed = time.monotonic() - started
+        release.set()
+        await first
+        return second, elapsed
+
+    try:
+        result, elapsed = asyncio.run(scenario())
+    finally:
+        release.set()
+        rt.close()
+
+    assert result.ok is False
+    assert result.error.code == "CANCELLED"
+    assert elapsed < 2.0

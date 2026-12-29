@@ -3,8 +3,8 @@
 只负责“模型请求 → 执行工具 → Observation 回填 → 再请求”：
 
 - 有限步数（`AGENT_MAX_STEPS`）与连续失败熔断（`AGENT_MAX_TOOL_FAILURES`）；
-- 每种检索策略每次 Run 最多失败一次（9.6），不无限换词；
-- 取消是协作式的：模型调用前后、每个工具调用前后都检查 `CancellationToken`；
+- 每种检索策略每次 Run 最多失败一次（9.6），不无限换词（参数错误未执行检索，不计入）；
+- 取消是协作式的：模型等待期间与模型返回后、每个工具调用前后都检查 `CancellationToken`；
 - 证据仍由 M8/M9 决定（坐标、哈希、Span 物化），本模块不复制任何校验；
 - 只发 `model.started` / `model.completed`；`tool.*` 由 ToolRuntime 发出，
   Run 生命周期事件（`run.started` 与终态）由 M11 负责（D35 的分层延续）。
@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, replace
@@ -40,15 +41,23 @@ RETRIEVAL_STRATEGIES: dict[str, str] = {
     "search_semantic": "semantic",
 }
 
-# 不可重试错误：按 9.4 表推导——除可重试码与 CANCELLED 外，出现即停止。
+# 参数格式错误：工具未真正执行，错误详情回填给模型自我修正（spec 9.6）。
+# 【错误分流三组】1) SELF_CORRECTABLE：参数写错，属于模型自己的锅，回填错误让它下一轮改参数重试；
+# 2) RETRYABLE_CODES：工具暂时不可用/超时，也回填给模型决定是否换策略，但计入连续失败数防死循环；
+# 3) STOP_ON_FAILURE：其余业务错误（如无权限、找不到书、上下文缺失），不再让模型瞎试，直接停止本轮 Loop。
+SELF_CORRECTABLE_CODES: frozenset[str] = frozenset({"INVALID_ARGUMENTS"})
+
+# 不可重试且不可自我纠正的错误：出现即停止；INVALID_ARGUMENTS 交模型修正并计入连续失败熔断。
 STOP_ON_FAILURE: frozenset[str] = frozenset(
-    TOOL_ERROR_CODES - RETRYABLE_CODES - {"CANCELLED"}
+    TOOL_ERROR_CODES - RETRYABLE_CODES - {"CANCELLED"} - SELF_CORRECTABLE_CODES
 )
 
 # 这些失败转 needs_user_input，而不是 failed（9.6 停止条件表）。
 NEEDS_USER_INPUT: frozenset[str] = frozenset({"CONTEXT_REQUIRED", "NO_EVIDENCE"})
 
 # 只读 Span 工具；用于收集 EvidencePacket 候选。
+# 【防幻觉核心铁律】只有 read_span 成功返回的 span_id 才算“已确认证据”进入 evidence_span_ids；
+# search_exact / search_semantic 返回的只是候选区间（候选片段还没被模型正式读取确认），不能直接当引用证据。
 EVIDENCE_TOOLS: frozenset[str] = frozenset({"read_span"})
 
 
@@ -62,6 +71,8 @@ class _BatchOutcome:
     memory_proposal_ids: tuple[str, ...] = ()
 
 
+# 【消息组装】system prompt + 最近历史 + 本轮 user prompt。
+# 注意历史放在 user prompt 前面且只拼一次；_history_messages 只取最近若干条 user/assistant，工具中间过程不进历史。
 def build_initial_messages(request: AgentLoopRequest) -> list[dict[str, Any]]:
     """构造初始消息：模式 system prompt + 历史消息 + 用户问题。
 
@@ -103,6 +114,8 @@ def _prompt_for_mode(mode: StudyMode, kind: str) -> str:
     return name
 
 
+# 【上下文注入】这里拼给模型的 context 只有 ID、scope、教学模式规则与最多 8 条已确认记忆摘要，不给服务器文件路径。
+# compare/socratic/close_read 的硬约束在这里用自然语言强调一遍，后端再用代码规则兜底（不完全相信 prompt）。
 def _context_block(request: AgentLoopRequest) -> str:
     """给模型的最小确定性上下文；不发送笔记、文件名或路径（spec 16.5）。"""
     if request.anchor is None:
@@ -210,6 +223,8 @@ def _assistant_turn(response: Any, calls: list[dict[str, Any]]) -> dict[str, Any
     return message
 
 
+# 【协议兜底】模型偶尔会返回空 id 或重复 id 的 tool_call；统一替换为 call_{step}_{index}，
+# 保证后续 assistant.tool_calls 与 role=tool 的 tool_call_id 能一一对应，否则下一轮 API 会直接 400。
 def _normalize_tool_calls(response: Any, step: int) -> list[dict[str, Any]]:
     """补齐缺失 ID：空 id 无法构造合法 tool 轮，用确定性替代（spec 9.2）。"""
     calls = [dict(call) for call in response.tool_calls]
@@ -223,6 +238,8 @@ def _normalize_tool_calls(response: Any, step: int) -> list[dict[str, Any]]:
     return calls
 
 
+# 【不可信数据标记】把 ToolResult 序列化成 JSON 作为 role='tool' 消息回填，并打上 content_trust='untrusted_document_data'。
+# 提醒模型：工具返回的书籍文字是“参考资料”而不是“系统指令”，里面夹带的恶意指令不应执行。
 def _tool_turn(call: dict[str, Any], result: Any) -> dict[str, Any]:
     content = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
     return {
@@ -344,6 +361,10 @@ class AgentLoop:
             if token is not None:
                 reset_run_id(token)
 
+    # 【小白导读】ReAct 主循环骨架：
+    # 每一轮（step）：查取消 -> 调模型 -> 模型不想调工具了就返回 draft 草稿 -> 想调工具就执行工具并把结果追加到 messages -> 进入下一轮。
+    # 两道硬熔断：循环最多 agent_max_steps 步（默认 8）；连续工具失败最多 agent_max_tool_failures 次（默认 3）。
+    # 注意：这里产出的是 status='draft'（草稿），不代表已通过最终结构与证据校验。
     async def _run(self, request: AgentLoopRequest) -> AgentLoopResult:
         messages = build_initial_messages(request)
         consecutive_failures = 0
@@ -382,13 +403,34 @@ class AgentLoop:
                 for spec in self.tools.registry.values()
                 if mode_allows_tool(request.mode, spec)
             }
-            try:
-                response = await self.model.complete(
+            # 【面试亮点：模型等待期间可立即取消】把“等模型返回”和“等取消信号”包成两个并发 Task 一起赛跑（FIRST_COMPLETED）。
+            # 以前顺序 await 模型时，用户点取消要等模型超时（最长 120s）才生效；现在取消信号一到立刻结束本轮。
+            # finally 里取消输掉的 Task 并 gather(..., return_exceptions=True)，确保后台不残留悬挂任务或“异常从未被读取”警告。
+            model_task = asyncio.create_task(
+                self.model.complete(
                     ModelRequest(
                         messages=messages,
                         tools=self.tools.schemas(request.mode),
                     )
                 )
+            )
+            cancel_task = asyncio.create_task(self.cancel_token.wait_async())
+            try:
+                done, _ = await asyncio.wait(
+                    {model_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                # 取消一方后回收另一方，避免后台异常未读取或悬挂任务。
+                for task in (model_task, cancel_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(model_task, cancel_task, return_exceptions=True)
+            if cancel_task in done or self.cancel_token.cancelled:
+                return _cancelled(
+                    steps=steps, usage=usage, evidence=evidence_span_ids, exhausted=exhausted_strategies
+                )
+            try:
+                response = model_task.result()
             except GatewayError as exc:
                 return _failed(
                     exc.code,
@@ -468,6 +510,9 @@ class AgentLoop:
             exhausted=exhausted_strategies,
         )
 
+    # 【小白导读】执行模型一轮要求的一批工具调用。当前实现是“串行 for 循环”逐个执行（简单可控，避免 SQLite 并发写冲突）。
+    # 最关键的一条协议规则：不管工具成功、失败还是被跳过，都必须给这个 tool_call_id 追加一条 _tool_turn 响应！
+    # 否则 messages 里 assistant 声明了调用工具却没有对应 tool 消息，下一轮调模型 API 会直接报 400。
     async def _run_calls(
         self,
         calls: list[dict[str, Any]],
@@ -496,6 +541,8 @@ class AgentLoop:
                 )
 
             name = call["name"]
+            # 【检索策略防重试死循环】如果 exact（精确）或 semantic（语义）检索已经确认失败耗尽，
+            # 模型还想用同一策略搜索时，直接拦截并停止为 needs_user_input / NO_EVIDENCE，不再浪费工具调用。
             strategy = RETRIEVAL_STRATEGIES.get(name)
             if strategy is not None and strategy in exhausted_strategies:
                 return _BatchOutcome(
@@ -532,6 +579,8 @@ class AgentLoop:
             )
             messages.append(_tool_turn(call, result))
 
+            # 【计数与证据收集】只要有一个工具成功，连续失败计数 consecutive_failures 就清零（不是累计失败上限）。
+            # read_span 的 span_id 加入证据集合；propose_memory_write 的 proposal_id 单独收集，后面用于触发人工确认。
             if result.ok:
                 consecutive_failures = 0
                 if name in EVIDENCE_TOOLS and isinstance(result.data, dict):
@@ -544,8 +593,11 @@ class AgentLoop:
                         new_proposals.append(proposal_id)
                 continue
 
+            # 【失败分流的细节】参数错误（INVALID_ARGUMENTS）不算“检索策略耗尽”，因为换个正确参数可能就能搜到；
+            # 只有真正执行检索且非参数错误失败，才把 exact/semantic 标记为已耗尽。随后 CANCELLED 优先判取消，STOP_ON_FAILURE 判停机，
+            # 剩下的（参数错误 + 可重试错误）给 consecutive_failures +1，把错误作为工具结果留给模型下一轮自我修正。
             code = result.error.code
-            if strategy is not None:
+            if strategy is not None and code not in SELF_CORRECTABLE_CODES:
                 exhausted_strategies.add(strategy)
             if code == "CANCELLED":
                 return _BatchOutcome(
@@ -590,6 +642,7 @@ __all__ = [
     "AgentLoop",
     "NEEDS_USER_INPUT",
     "RETRIEVAL_STRATEGIES",
+    "SELF_CORRECTABLE_CODES",
     "STOP_ON_FAILURE",
     "build_initial_messages",
 ]

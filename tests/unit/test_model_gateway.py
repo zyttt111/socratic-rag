@@ -254,3 +254,233 @@ def test_unused_langchain_imports_stay_inside_adapter():
     assert "HumanMessage" not in public
     assert "SystemMessage" not in public
     _ = (AIMessage, HumanMessage, SystemMessage)
+
+
+def test_openai_adapter_applies_response_schema_without_tools(monkeypatch):
+    """无工具且带 response_schema 时发送 response_format=json_object 并注入 Schema 提示。"""
+    import asyncio
+
+    from langchain_openai import ChatOpenAI
+
+    captured: dict = {"binds": [], "messages": None}
+    schema = {"type": "object", "properties": {"status": {"type": "string"}}}
+
+    class _Stub:
+        def bind(self, **kwargs):  # noqa: ANN001, ANN003
+            captured["binds"].append(kwargs)
+            return self
+
+        def bind_tools(self, tools):  # noqa: ANN001, ARG002
+            raise AssertionError("无工具结构化请求不应调用 bind_tools")
+
+        async def ainvoke(self, messages):  # noqa: ANN001
+            captured["messages"] = messages
+            return AIMessage(
+                content='{"status": "answered"}',
+                response_metadata={"finish_reason": "stop"},
+            )
+
+    monkeypatch.setattr("app.harness.model_gateway._build_chat_model", lambda config: _Stub())
+    gateway = OpenAICompatibleGateway.from_settings(
+        Settings(model_provider="openai", model_name="gpt", model_api_key="k")
+    )
+    request = ModelRequest(
+        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        tools=[],
+        response_schema=schema,
+    )
+    response = asyncio.run(gateway.complete(request))
+    assert response.assistant_message["content"] == '{"status": "answered"}'
+    assert captured["binds"] == [{"response_format": {"type": "json_object"}}]
+    assert "JSON Schema" in captured["messages"][0]["content"]
+    assert '"status"' in captured["messages"][0]["content"]
+    # 不修改调用方原始 messages，避免多次调用/retry 时重复注入
+    assert request.messages[0]["content"] == "sys"
+
+    # 离线验证真实 ChatOpenAI 生成的 HTTP 载荷里确实带有 response_format
+    real = ChatOpenAI(model="gpt-4o-mini", api_key="k").bind(**captured["binds"][0])
+    payload = real._get_request_payload(captured["messages"], **real.kwargs)
+    assert payload["response_format"] == {"type": "json_object"}
+
+
+def test_openai_adapter_skips_response_format_when_tools_present(monkeypatch):
+    """带工具的 Loop 轮次不得强加 response_format，否则会干扰工具调用。"""
+    import asyncio
+
+    captured: dict = {"binds": [], "bound_tools": None, "messages": None}
+
+    class _Stub:
+        def bind(self, **kwargs):  # noqa: ANN001, ANN003
+            captured["binds"].append(kwargs)
+            return self
+
+        def bind_tools(self, tools):  # noqa: ANN001
+            captured["bound_tools"] = tools
+            return self
+
+        async def ainvoke(self, messages):  # noqa: ANN001
+            captured["messages"] = messages
+            return AIMessage(
+                content="",
+                tool_calls=[{"name": "search_exact", "args": {"query": "道"}, "id": "call_1"}],
+                response_metadata={"finish_reason": "tool_calls"},
+            )
+
+    monkeypatch.setattr("app.harness.model_gateway._build_chat_model", lambda config: _Stub())
+    gateway = OpenAICompatibleGateway.from_settings(
+        Settings(model_provider="openai", model_name="gpt", model_api_key="k")
+    )
+    tools = [{"type": "function", "function": {"name": "search_exact"}}]
+    asyncio.run(
+        gateway.complete(
+            ModelRequest(
+                messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "道"}],
+                tools=tools,
+                response_schema={"type": "object"},
+            )
+        )
+    )
+    assert captured["binds"] == []
+    assert captured["bound_tools"] == tools
+    assert captured["messages"][0]["content"] == "sys"
+
+
+def test_anthropic_adapter_applies_json_schema_response_format(monkeypatch):
+    """Anthropic 传原始 JSON Schema，由 LangChain 转成原生 output_config.format。"""
+    import asyncio
+
+    from langchain_anthropic import ChatAnthropic
+
+    captured: dict = {"binds": []}
+    schema = {"type": "object", "properties": {"status": {"type": "string"}}}
+
+    class _Stub:
+        def bind(self, **kwargs):  # noqa: ANN001, ANN003
+            captured["binds"].append(kwargs)
+            return self
+
+        async def ainvoke(self, messages):  # noqa: ANN001, ARG002
+            return AIMessage(
+                content='{"status": "answered"}',
+                response_metadata={"stop_reason": "end_turn"},
+            )
+
+    monkeypatch.setattr("app.harness.model_gateway._build_chat_model", lambda config: _Stub())
+    gateway = AnthropicGateway.from_settings(
+        Settings(model_provider="anthropic", model_name="claude", model_api_key="k")
+    )
+    asyncio.run(
+        gateway.complete(
+            ModelRequest(
+                messages=[{"role": "user", "content": "hi"}], tools=[], response_schema=schema
+            )
+        )
+    )
+    assert captured["binds"] == [{"response_format": schema}]
+
+    real = ChatAnthropic(model="claude-sonnet-4-5", api_key="k").bind(**captured["binds"][0])
+    payload = real._get_request_payload([{"role": "user", "content": "hi"}], **real.kwargs)
+    assert payload["output_config"]["format"]["type"] == "json_schema"
+    assert "response_format" not in payload
+
+
+def test_openai_adapter_retries_http_429_with_backoff(monkeypatch):
+    """HTTP 429（即使异常类名不含 ratelimit）按可重试处理，最多尝试 3 次。"""
+    import asyncio
+
+    class ProviderHttpError(Exception):
+        status_code = 429
+
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):  # noqa: ANN001
+        sleeps.append(seconds)
+
+    class _Stub:
+        async def ainvoke(self, messages):  # noqa: ANN001, ARG002
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise ProviderHttpError("too many requests")
+            return AIMessage(content="限流恢复", response_metadata={"finish_reason": "stop"})
+
+    monkeypatch.setattr("app.harness.model_gateway._build_chat_model", lambda config: _Stub())
+    monkeypatch.setattr("app.harness.model_gateway.asyncio.sleep", fake_sleep)
+    gateway = OpenAICompatibleGateway.from_settings(
+        Settings(model_provider="openai", model_name="gpt", model_api_key="k")
+    )
+    response = asyncio.run(
+        gateway.complete(ModelRequest(messages=[{"role": "user", "content": "hi"}]))
+    )
+    assert response.assistant_message["content"] == "限流恢复"
+    assert calls["n"] == 3
+    assert sleeps == [0.5, 1.0]
+
+
+def test_openai_adapter_gives_up_after_three_429_attempts(monkeypatch):
+    import asyncio
+
+    class RateLimitError(Exception):  # 类名识别分支
+        status_code = 429
+
+    calls = {"n": 0}
+
+    async def fake_sleep(seconds):  # noqa: ANN001, ARG001
+        return None
+
+    class _Stub:
+        async def ainvoke(self, messages):  # noqa: ANN001, ARG002
+            calls["n"] += 1
+            raise RateLimitError("still limited")
+
+    monkeypatch.setattr("app.harness.model_gateway._build_chat_model", lambda config: _Stub())
+    monkeypatch.setattr("app.harness.model_gateway.asyncio.sleep", fake_sleep)
+    gateway = OpenAICompatibleGateway.from_settings(
+        Settings(model_provider="openai", model_name="gpt", model_api_key="k")
+    )
+    with pytest.raises(GatewayError) as excinfo:
+        asyncio.run(gateway.complete(ModelRequest(messages=[{"role": "user", "content": "hi"}])))
+    assert excinfo.value.code == "PROVIDER_UNAVAILABLE"
+    assert excinfo.value.retryable is True
+    assert calls["n"] == 3
+
+
+def test_openai_adapter_does_not_retry_http_400(monkeypatch):
+    import asyncio
+
+    class BadRequestError(Exception):
+        status_code = 400
+
+    calls = {"n": 0}
+
+    class _Stub:
+        async def ainvoke(self, messages):  # noqa: ANN001, ARG002
+            calls["n"] += 1
+            raise BadRequestError("bad request")
+
+    monkeypatch.setattr("app.harness.model_gateway._build_chat_model", lambda config: _Stub())
+    gateway = OpenAICompatibleGateway.from_settings(
+        Settings(model_provider="openai", model_name="gpt", model_api_key="k")
+    )
+    with pytest.raises(GatewayError) as excinfo:
+        asyncio.run(gateway.complete(ModelRequest(messages=[{"role": "user", "content": "hi"}])))
+    assert excinfo.value.code == "INTERNAL_ERROR"
+    assert calls["n"] == 1
+
+
+def test_chat_model_instances_are_cached_per_config():
+    from app.harness.model_gateway import _AdapterConfig, _build_chat_model
+
+    config = _AdapterConfig(
+        model="cache-test-model-unique",
+        api_key="k-cache",
+        base_url="https://api.example.test/v1",
+        timeout=30.0,
+        provider="openai",
+    )
+    try:
+        first = _build_chat_model(config)
+        second = _build_chat_model(config)
+        assert first is second
+    finally:
+        _build_chat_model.cache_clear()

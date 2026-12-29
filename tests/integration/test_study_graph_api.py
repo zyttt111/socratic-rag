@@ -443,7 +443,8 @@ def test_graph_ask_user_interrupt_resume_select(api: TestClient):  # noqa: ANN00
     run = api.get(f"/api/v1/study/runs/{run_id}").json()
     assert run["status"] == "awaiting_confirmation"
     assert run["interrupt"]["kind"] == "ask_user"
-    assert "block_id" in run["interrupt"]["missing"] or run["interrupt"]["missing"]
+    assert "section_id" in run["interrupt"]["missing"]
+    assert len(run["interrupt"]["candidates"]) > 0
 
     # 非 select 被拒绝
     bad = api.post(
@@ -453,43 +454,163 @@ def test_graph_ask_user_interrupt_resume_select(api: TestClient):  # noqa: ANN00
     assert bad.status_code == 422
     assert bad.json()["error"]["details"]["reason"] == "invalid_decision"
 
-    # 选择当前 anchor 对应的 block 继续
-    get_run_manager().set_gateway_factory(
-        lambda: FakeModelGateway(
-            responses=[
-                ModelResponse(
-                    assistant_message={"role": "assistant", "content": ""},
-                    tool_calls=[
-                        {
-                            "id": "call_search",
-                            "name": "search_exact",
-                            "arguments": {
-                                "scope": {"document_ids": [document_id]},
-                                "query": "NoSuchTermZZZ",
-                                "limit": 3,
-                            },
-                        }
-                    ],
-                    finish_reason="tool_calls",
-                ),
-                ModelResponse(
-                    assistant_message={"role": "assistant", "content": ""},
-                    finish_reason="stop",
-                ),
-            ]
-        )
+    # 不在候选中的 selected_choice 必须 422 且不改变挂起状态
+    not_candidate = api.post(
+        f"/api/v1/study/runs/{run_id}/resume",
+        json={"decision": "select", "selected_choice": "blk_not_in_candidates"},
     )
+    assert not_candidate.status_code == 422
+    assert not_candidate.json()["error"]["details"]["reason"] == "invalid_decision"
+    assert api.get(f"/api/v1/study/runs/{run_id}").json()["status"] == "awaiting_confirmation"
+
+    # 真实可完成的检索 → 精读 → 校验通过脚本；必须验证恢复后带进 Loop 的是所选 Anchor
+    def search_call(request: Any) -> ModelResponse:  # noqa: ARG001
+        return ModelResponse(
+            assistant_message={"role": "assistant", "content": ""},
+            tool_calls=[
+                {
+                    "id": "call_search",
+                    "name": "search_exact",
+                    "arguments": {
+                        "scope": {"document_ids": [document_id]},
+                        "query": "Shadows",
+                        "limit": 3,
+                    },
+                }
+            ],
+            finish_reason="tool_calls",
+        )
+
+    def read_call(request: Any) -> ModelResponse:
+        payload = _tool_observation(request, "search_exact")
+        items = (payload.get("data") or {}).get("items") or []
+        assert items
+        hit = items[0]
+        return ModelResponse(
+            assistant_message={"role": "assistant", "content": ""},
+            tool_calls=[
+                {
+                    "id": "call_read",
+                    "name": "read_span",
+                    "arguments": {
+                        "block_id": hit["block_id"],
+                        "start": hit["match_start"],
+                        "end": hit["match_end"],
+                    },
+                }
+            ],
+            finish_reason="tool_calls",
+        )
+
+    def final(request: Any) -> ModelResponse:
+        return ModelResponse(
+            assistant_message={"role": "assistant", "content": _answer_json(_span_from_read(request))},
+            finish_reason="stop",
+        )
+
+    gateway = FakeModelGateway(responses=[search_call, read_call, final])
+    get_run_manager().set_gateway_factory(lambda: gateway)
+
     resumed = api.post(
         f"/api/v1/study/runs/{run_id}/resume",
         json={"decision": "select", "selected_choice": anchor.block_id},
     )
     assert resumed.status_code == 200, resumed.text
     done = _wait_status(api, run_id, {"completed", "failed", "cancelled"})
-    assert done["status"] in {"completed", "failed"}
+    assert done["status"] == "completed", done
+    assert done["final_payload"]["status"] == "answered", done["final_payload"]
+    assert done["final_payload"]["answer_blocks"]
+
+    # 恢复后 AgentLoop 收到的上下文必须是用户选中的段落与正确章节，而非 None 或坏章节
+    context_texts = [
+        "\n".join(str(m.get("content") or "") for m in req.messages if m.get("role") in {"system", "user"})
+        for req in gateway.requests
+    ]
+    assert context_texts, "恢复后没有发起模型调用"
+    assert any(f"当前段落：{anchor.block_id}" in text for text in context_texts)
+    assert any(f"当前章节：{anchor.section_id}" in text for text in context_texts)
+    assert all("sec_wrong" not in text for text in context_texts)
+
+    # 持久化消息必须是已校验结构化回答，而不是未校验草稿
+    messages = api.get(f"/api/v1/study/sessions/{session_id}/messages").json()["items"]
+    assistant_messages = [
+        item for item in messages if item.get("run_id") == run_id and item["role"] == "assistant"
+    ]
+    assert assistant_messages
+    last_content = assistant_messages[-1]["content"]
+    assert last_content["validated"] is True
+    assert last_content["draft"] is False
+    assert last_content["answer_blocks"]
+
     events = api.get(f"/api/v1/study/runs/{run_id}/trace").json()["events"]
     types = [event["event_type"] for event in events]
     assert "run.awaiting_confirmation" in types
     assert "run.resumed" in types
+    assert "run.completed" in types
+
+
+def test_graph_ask_user_resume_author_key_candidate(api: TestClient):  # noqa: ANN001
+    """compare 缺作者触发 ask_user：author_key 候选必须能 200 恢复并写入真实 author_key。"""
+    document_id = _import_ready(api, ENGLISH)["document_id"]
+    anchor = _anchor_for(document_id)
+    session = _create_session(api, document_id, anchor)
+    run_id = f"run_ask_author_{document_id[-6:]}"
+    with repo_db.get_session_factory()() as db:
+        study_repo.create_run(
+            db,
+            session_id=session["id"],
+            model_name="fake",
+            run_id=run_id,
+            request_json={
+                "query": "比较不同作者对正义的看法",
+                "mode": "compare",
+                "anchor": None,
+                "scope": {"author_keys": []},
+                "client_context": {},
+            },
+        )
+        db.commit()
+
+    get_run_manager().set_gateway_factory(lambda: FakeModelGateway(responses=[]))
+    get_run_manager().submit(run_id)
+    run = _wait_status(api, run_id, {"awaiting_confirmation", "completed", "failed"})
+    assert run["status"] == "awaiting_confirmation", run
+    assert run["interrupt"]["kind"] == "ask_user"
+    assert run["interrupt"]["missing"] == ["author_keys"]
+    author_candidates = [
+        item for item in run["interrupt"]["candidates"] if item.get("author_key")
+    ]
+    assert author_candidates, run["interrupt"]
+
+    target_author = author_candidates[0]["author_key"]
+    gateway = FakeModelGateway(
+        responses=[
+            ModelResponse(
+                assistant_message={"role": "assistant", "content": "未找到足够依据。"},
+                finish_reason="stop",
+            )
+            for _ in range(4)
+        ]
+    )
+    get_run_manager().set_gateway_factory(lambda: gateway)
+
+    resumed = api.post(
+        f"/api/v1/study/runs/{run_id}/resume",
+        json={"decision": "select", "selected_choice": target_author},
+    )
+    assert resumed.status_code == 200, resumed.text
+    done = _wait_status(api, run_id, {"completed", "failed", "cancelled"})
+    assert done["status"] == "completed", done
+
+    # 恢复后必须进入 run_agent_loop，且 prompt 里的点名作者是所选 author_key，
+    # 不能是字面量 "author_keys"（旧 bug 会把字段名当作者塞进 scope.author_keys）
+    context_texts = [
+        "\n".join(str(m.get("content") or "") for m in req.messages if m.get("role") in {"system", "user"})
+        for req in gateway.requests
+    ]
+    assert context_texts, "作者选择恢复后未进入 run_agent_loop"
+    assert any(f"本次点名作者为 {target_author}（author_keys）" in text for text in context_texts)
+    assert all("本次点名作者为 author_keys" not in text for text in context_texts)
 
 
 def test_graph_await_confirmation_approve_and_memory(api: TestClient):  # noqa: ANN001

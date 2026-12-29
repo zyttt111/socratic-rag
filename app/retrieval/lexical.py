@@ -70,6 +70,8 @@ def _nfkc_casefold(run: str) -> str:
     return unicodedata.normalize("NFKC", run).casefold()
 
 
+# 【中文全文检索的核心 trick：CJK 2-gram】把连续中文切成两两重叠的片段（如“理念论” -> “理念”“念论”），
+# 英文等非中文先 NFKC 归一化再 casefold 转小写。索引和查询必须共用同一个 tokens()，否则两边切法不一致就搜不到。
 def tokens(text: str) -> list[str]:
     """生成写入与查询共用的 token 序列（保持出现顺序，可重复）。"""
     out: list[str] = []
@@ -86,6 +88,7 @@ def shadow_text(text: str) -> str:
     return " ".join(tokens(text))
 
 
+# 【带坐标的分词】除了 token 本身还记下它在原文里的 [start, end) 字符偏移，后面用来定位命中区间。
 def token_offsets(text: str) -> list[tuple[int, int, str]]:
     """所有可检索 token 在原文中的区间（确定性扫描）。
 
@@ -132,6 +135,8 @@ def _match_expression(query_tokens: list[str]) -> str:
     return " AND ".join(parts)
 
 
+# 【为什么不支持单字中文查询】索引里存的是 2-gram，如果查询只有一个字（如“人”），用前缀匹配 "人"* 会命中所有“人*”词，
+# 但在原文里做 2-gram 区间扫描又复现不了这个前缀语义，结果会自相矛盾——所以干脆明确拒绝单字中文检索词。
 def _has_single_cjk_token(query_tokens: list[str]) -> bool:
     """单个汉字 token 无法在 bigram 索引上稳定复现区间，必须显式拒绝。
 
@@ -142,6 +147,8 @@ def _has_single_cjk_token(query_tokens: list[str]) -> bool:
 
 
 @lru_cache(maxsize=2048)
+# 【查询编译与护栏】lru_cache 缓存编译结果。限制最多 24 个词、原始查询最多 200 字符，防止恶意超长查询拖垮 SQLite FTS。
+# 生成的 MATCH 表达式形如 "理念"* AND "念论"*（前缀匹配 + AND 连接），基于 CJK 2-gram 而非 jieba 分词。
 def compile_query(query: str) -> CompiledQuery:
     """把用户查询编译为 FTS MATCH 表达式；超限抛 QueryTooComplexError。
 

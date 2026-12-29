@@ -237,6 +237,9 @@ def _prompt_version(mode: StudyMode) -> str:
     return f"{stem}-{digest.hexdigest()[:12]}"
 
 
+# 【提交 Run 的第一原则】先做完所有前置校验（会话存在、问题非空、模式合法、compare 必须点名作者、阅读模式必须有 anchor、模型可用），
+# 任何校验失败直接抛错，不往数据库插脏 Run。全部通过才建 pending Run + 写 user 消息并 commit，最后才交给 RunManager 入队。
+# 返回 HTTP 202 Accepted（已受理，异步执行），并附带 SSE 订阅地址 events_url。
 def submit_run(
     session: Session,
     body: RunCreate,
@@ -560,6 +563,8 @@ def _history_for(session: Session, session_id: str, run_id: str) -> list[dict[st
     return history
 
 
+# 【无状态重建上下文】Run 的一切输入（anchor、scope、教学模式上下文、active 记忆、最近历史消息）都从数据库重新拼出来。
+# 好处是进程重启或换 worker 执行都不依赖内存缓存；服务端从 DB 重算 teaching_context，不信任前端传来的 hint_level。
 def _load_loop_inputs(session: Session, run_id: str) -> tuple[StudyRun, AgentLoopRequest]:
     run = study_repo.get_run(session, run_id)
     if run is None:
@@ -616,6 +621,9 @@ def _safe_emit(emitter: EventEmitter, event_type: str, payload: dict[str, Any]) 
         logger.exception("Run 事件写入失败：%s", event_type)
 
 
+# 【Run 执行总入口（worker 线程内）】先确认 Run 是 running 并发 run.started 事件，然后按开关分两条路：
+# 1) settings.study_graph_enabled=True -> 走 _execute_graph（LangGraph 图，带 refine/repair 循环与断点恢复）；
+# 2) 默认 False -> 直接 ToolRuntime + AgentLoop（轻量直跑）。两条路最终殊途同归到 _finish_run 系列收尾。
 async def execute_run(
     run_id: str,
     *,
@@ -838,6 +846,8 @@ def _client_context_for_run(run_id: str) -> dict[str, Any]:
         return dict((run.request_json or {}).get("client_context") or {})
 
 
+# 【图挂起 -> Run 挂起】把图返回的中断信息存进 Run.request_json 的 _interrupt 字段，并把 Run 状态推进为 awaiting_confirmation。
+# 这样即使刷新页面或重启后端，前端 GET /study/runs/{id} 依然能拿到中断卡片数据继续操作。
 def _mark_awaiting_confirmation(run_id: str, interrupt_info: dict[str, Any]) -> None:
     with get_session_factory()() as session:
         run = study_repo.get_run(session, run_id)
@@ -850,6 +860,8 @@ def _mark_awaiting_confirmation(run_id: str, interrupt_info: dict[str, Any]) -> 
         session.commit()
 
 
+# 【图终态统一映射】图内部如果因 Loop 提前失败或 Span 完整性错误写了 terminal_error_code，会在这里转成 Run failed；
+# 正常走完图的（无论是 answered 还是 insufficient_evidence 拒答）都走 _finish_graph_completed。
 def _finish_graph_outcome(
     run_id: str,
     state: dict[str, Any],
@@ -1124,6 +1136,10 @@ def _finish_run(
                 "error_code": code,
             }
             final_payload = _declare_missing_authors(final_payload, packet, mode)
+        # 【直接 Loop 路径也会做一次校验】注意：直接 Loop 并非完全不校验！这里会调 _validate_draft_answer 做一次结构与证据检查。
+        # 校验通过 -> 构建 final_payload、发 answer.ready 和 run.completed(validated=True)；
+        # 校验失败 -> 发 answer.validation_failed 和 run.completed(validated=False)，保留模型草稿原文（draft=True），final_payload 留空。
+        # 与图路径的关键区别：直接 Loop 没有 repair 修复重试和 refine 补检索循环，校验不过不会重试，也不会转成拒答。
         elif result.status == "draft":
             validated = _validate_draft_answer(
                 session,
@@ -1145,6 +1161,9 @@ def _finish_run(
                     final_payload["support_audit"] = list(support_audit)
             else:
                 final_payload = None
+        # 【SQLite 防锁互等的关键操作】上面用 session 做了只读查询，SQLAlchemy 会持有一个读事务（共享锁）。
+        # 如果带着读锁不释放就去用另一个独立连接写事件表（写锁），很容易互相等锁触发 database is locked。
+        # 先 rollback() 释放只读事务，再用独立连接发事件，最后另开短事务写消息和终态并 commit。
         # 只读阶段结束：释放任何隐式读事务后再跨连接发事件
         session.rollback()
 
@@ -1554,6 +1573,9 @@ def _emitter_for(run_id: str, settings: Settings | None = None) -> EventEmitter:
     )
 
 
+# 【取消的三种状态分支】已经是终态 -> 幂等直接返回（重复点取消不报错）；
+# running -> 在 manager 锁内只发取消信号（token），最终状态由正在干活的 worker 自己写，避免两个线程抢着改同一行；
+# pending / awaiting_confirmation -> 还没跑或在等人审批，直接在事务里改成 cancelled 提交，然后再发事件。
 def cancel_run(session: Session, run_id: str, manager: RunManager) -> StudyRun:
     """取消 Run（spec 8.7，D44）。
 
@@ -1593,6 +1615,10 @@ def cancel_run(session: Session, run_id: str, manager: RunManager) -> StudyRun:
     return run
 
 
+# 【断点恢复入口】只允许从 awaiting_confirmation 状态恢复（终态重复 resume 做幂等返回，防止重复提交重复执行）。
+# 先按 kind 严格校验用户选择（approve/edit_approve/reject 或 select + 合法 selected_choice），
+# edit_approve 的内容在推进状态前就先校验好，避免状态已变成 running 才发现参数非法把 Run 卡死。
+# 提交 running 后再发 run.resumed 事件；图开启时把用户决定交给 LangGraph Command(resume=...) 从断点重放节点。
 def resume_run(
     session: Session,
     run_id: str,
@@ -1713,7 +1739,7 @@ def resume_run(
         valid = {
             str(value)
             for item in candidates
-            for value in (item.get("block_id"), item.get("document_id"))
+            for value in (item.get("block_id"), item.get("document_id"), item.get("author_key"))
             if value
         }
         if body.selected_choice not in valid:
@@ -1857,6 +1883,8 @@ def _fail_resume_checkpoint_missing(run_id: str, emitter: EventEmitter) -> None:
     _finish_run(run_id, result, emitter, get_settings(), BookScope())
 
 
+# 【拒答后转一般性讨论】只有原 Run 已 completed 且答案是 insufficient_evidence / needs_user_input 时才允许发起。
+# 注意它新建一个 discussion_mode=true 的全新 Run，绝不篡改原 Run 的记录——原问题的证据边界保持干净可追溯。
 def general_discussion_run(
     session: Session,
     run_id: str,

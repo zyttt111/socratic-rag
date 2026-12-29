@@ -31,6 +31,8 @@ from app.services.teaching import (
 )
 
 # Socratic 泄露的确定性阈值（spec 11.4 / 12.3）：hint_level<=2 时不得给出完整解释。
+# 【苏格拉底防剧透阈值】hint_level<=2 时，解释类文本超过 120 字就判为“提前泄露完整答案”。
+# 这是用长度做确定性代理指标（启发式，省 token 但非语义理解，面试被追问要主动承认它的粗糙性）。
 _SOCRATIC_LEAK_CLAIM_CHARS = 120
 
 # 12.2：`textual_fact` 必须由原文（primary_text）Span 支撑。
@@ -73,6 +75,8 @@ def _strip_code_fence(text: str) -> str:
     return stripped
 
 
+# 【第一关：形状校验】只剥掉最外层可能存在的 ```json 围栏，然后用 Pydantic 严格校验字段、枚举和类型。
+# 它能保证“长得像 StudyAnswer”，但不能保证“引用的 span_id 是真的”——那要靠下面第二关 validate_answer。
 def parse_study_answer(text: str) -> StudyAnswer:
     """严格 JSON → `StudyAnswer`；任何格式错误抛 `StudyAnswerFormatError`。"""
     if not isinstance(text, str) or not text.strip():
@@ -153,6 +157,11 @@ def _referenced_document_ids(
     return sorted(conflicted)
 
 
+# 【逐条主张校验规则速查】
+# 1) span 哈希损坏 -> span_integrity_error（fixable=False，直接放弃或失败，绝不自动重试编造）；
+# 2) 不在本次 EvidencePacket 白名单里 -> unknown_span（库里存在则 fixable=True，不存在则 False）；
+# 3) textual_fact 必须至少引一个 primary_text（作者原文）Span，不能拿译注或 AI 解释冒充原文；
+# 4) per_author 只能引用同一 author_key 的证据；comparison/synthesis 不能标成 textual_fact。
 def _validate_claim(
     claim: Claim,
     index: int,
@@ -307,6 +316,8 @@ def _validate_claim(
     return errors
 
 
+# 【教学模式硬校验】Socratic 未退出时 hint_level=0 只允许 open_question；close_read 无后续原文却输出正文判违规；
+# compare 不得引用点名作者（requested_authors）之外的证据。
 def _validate_teaching_mode(
     answer: StudyAnswer,
     *,
@@ -390,6 +401,9 @@ def _validate_teaching_mode(
     return errors
 
 
+# 【第二关：业务与证据纯函数校验】全程不调模型、不写数据库，可单测、可复现、零成本。
+# 额外把关：模型不能自作主张切 discussion_mode（必须用户显式请求）；discussion 模式禁止引用任何 Span 且必须带免责声明；
+# answered 至少有一条 Claim 带证据（纯 open_question 除外）；同作品跨版本引用必须在 unresolved_issues 声明 version_difference。
 def validate_answer(
     answer: StudyAnswer,
     *,
@@ -544,6 +558,8 @@ def _merged_groups(evidence_packets: list[EvidencePacket]) -> list[EvidenceGroup
     return [merged[key] for key in order]
 
 
+# 【最终载荷组装】把通过校验的 StudyAnswer 转成前端直接可渲染的结构：
+# answer_blocks（含 claim_id、support 支持度徽章、citation_ids）、evidence_groups、citations 卡片、teaching 等。
 def build_final_payload(
     *,
     run_id: str,

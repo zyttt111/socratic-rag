@@ -185,3 +185,103 @@ def test_reindex_builds_semantic_when_provider_configured(api: TestClient, fake_
     assert body["status"] == "ready"
     assert body["semantic_index_status"] == "ready"
     assert body["semantic_row_count"] > 0
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-28 修订：Embedding 调用失败降级精确检索
+# ---------------------------------------------------------------------------
+
+
+class _FailingEmbeddingProvider:
+    """属性与已建索引的 FakeEmbeddingProvider 一致以通过 manifest 校验，但 embed 抛错。"""
+
+    provider = "fake"
+    model = "fake-embedding"
+    dim = 16
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        raise embeddings.EmbeddingError("PROVIDER_UNAVAILABLE", "embedding boom", retryable=True)
+
+
+def test_semantic_and_hybrid_degrade_when_embedding_call_fails(
+    api: TestClient, fake_provider, monkeypatch  # noqa: ANN001
+):
+    import asyncio
+
+    from app.config import Settings
+    from app.domain.models import BookScope
+    from app.harness.tool_runtime import ToolRuntime
+    from app.services import search as search_service
+
+    document_id = _import_ready(api, CHINESE)["document_id"]
+    _build_semantic(document_id, fake_provider)
+    failing = _FailingEmbeddingProvider()
+
+    with get_session_factory()() as session:
+        scope = BookScope(document_ids=[document_id])
+        semantic = search_service.search_semantic(
+            session, scope=scope, query="天籁", limit=5, provider=failing
+        )
+        assert semantic.mode == "exact"
+        assert semantic.degraded_reason == "embedding_unavailable"
+        assert semantic.items
+        assert any("Embedding 服务调用失败" in note for note in semantic.notes)
+
+        hybrid = search_service.search_hybrid(
+            session, scope=scope, query="天籁", limit=5, provider=failing
+        )
+        assert hybrid.mode == "exact"
+        assert hybrid.degraded_reason == "embedding_unavailable"
+        assert hybrid.items
+        assert any("Embedding 服务调用失败" in note for note in hybrid.notes)
+
+    # 经 ToolRuntime 调用 search_semantic：返回 ok=True 的降级结果而非工具失败。
+    monkeypatch.setattr(embeddings, "create_embedding_provider", lambda settings=None: failing)
+    with ToolRuntime(settings=Settings()) as rt:
+        tool_result = asyncio.run(
+            rt.execute(
+                "search_semantic",
+                {"scope": {"document_ids": [document_id]}, "query": "天籁", "limit": 5},
+            )
+        )
+    assert tool_result.ok is True, tool_result.error
+    assert tool_result.data["mode"] == "exact"
+    assert tool_result.data["degraded_reason"] == "embedding_unavailable"
+    assert tool_result.data["items"]
+
+    # REST 语义检索端点同样返回 200 降级结果。
+    body = api.post(
+        "/api/v1/search/semantic",
+        json={"query": "天籁", "scope": {"document_ids": [document_id]}, "limit": 5},
+    )
+    assert body.status_code == 200, body.text
+    assert body.json()["mode"] == "exact"
+    assert body.json()["degraded_reason"] == "embedding_unavailable"
+
+
+def test_semantic_degraded_exact_failure_maps_to_provider_unavailable(
+    api: TestClient, fake_provider  # noqa: ANN001
+):
+    from app.domain.models import BookScope
+    from app.services import search as search_service
+    from app.services.errors import ServiceError
+
+    document_id = _import_ready(api, CHINESE)["document_id"]
+    _build_semantic(document_id, fake_provider)
+    failing = _FailingEmbeddingProvider()
+
+    # 单字中文“道”语义检索合法，但精确 bigram 检索拒绝单字，降级失败应转可重试码。
+    with get_session_factory()() as session, pytest.raises(ServiceError) as excinfo:
+        search_service.search_semantic(
+                session,
+                scope=BookScope(document_ids=[document_id]),
+                query="道",
+                limit=5,
+                provider=failing,
+            )
+    assert excinfo.value.code == "PROVIDER_UNAVAILABLE"
+    assert excinfo.value.status_code == 503

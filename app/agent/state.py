@@ -11,6 +11,8 @@ from typing import Any, Literal, TypedDict
 from pydantic import BaseModel, Field
 
 
+# 【小白导读】中断卡片的标准格式：kind 区分是“问用户问题（ask_user）”还是“等记忆审批（await_confirmation）”。
+# 前端靠这两个字段渲染不同的弹窗/卡片，不靠猜文字。
 class InterruptInfo(BaseModel):
     """`StudyRunView.interrupt`（spec 11.7）：`awaiting_confirmation` 时非空。"""
 
@@ -21,6 +23,8 @@ class InterruptInfo(BaseModel):
     prompt: str = ""
 
 
+# 【LangGraph 核心约定】图的“共享黑板”（状态字典）。total=False 表示键都可以缺省。
+# 特别注意：LangGraph 只保留这里声明过的键！节点函数 return {'新键': ...} 若没在这里声明，会被直接丢弃。
 class StudyState(TypedDict, total=False):
     # 11.1 既有
     run_id: str
@@ -80,6 +84,7 @@ class StudyState(TypedDict, total=False):
     history: list[dict[str, Any]]
 
 
+# 【小白导读】深拷贝并把证据包里的 exact_text（原文切片）删掉，只留 span_id 等引用信息，原入参不被修改。
 def strip_evidence_text(packets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """checkpoint 裁剪：剔除 `EvidenceItem.exact_text`，只保留 span_id 与元数据。"""
     out: list[dict[str, Any]] = []
@@ -100,6 +105,9 @@ def strip_evidence_text(packets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+# 【设计意图 vs 实测真相】设计意图是 checkpoint 不存原文，所以入口处（study_graph.py:1552 的 run_graph）只调了一次本函数。
+# 【代码审查发现】中间节点 collect_evidence 返回的完整 evidence_packets 仍会合并进图状态并写进 checkpoints.db
+# （实测 msgpack 里能查到 exact_text）。好在下游 _packets() 恢复时只认 span_id 回数据库重切原文并校验哈希，不信快照文本。
 def to_checkpoint_state(state: StudyState) -> StudyState:
     """写入 checkpoint 前的状态裁剪：不保存原文切片（spec 11.0、11.5）。"""
     copied: StudyState = dict(state)  # type: ignore[assignment]

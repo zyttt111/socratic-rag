@@ -152,6 +152,8 @@ def resolve_scope(
 # ---------------------------------------------------------------------------
 
 
+# 【记忆安全闸门】记忆写入的唯一入口是“提案”（pending 状态），绝不直接写正式记忆表 memories。
+# payload 先过 Pydantic 严格校验（validate_memory_payload），proposal_id 支持确定性生成保证图重放幂等。
 def create_proposal(
     session: Session,
     *,
@@ -210,6 +212,8 @@ def next_proposal_id(session: Session, run_id: str | None) -> str:
     return f"proposal_{run_id}_{n}"
 
 
+# 【批准提案】重复批准幂等返回已有记忆；只有 pending 才能批准；批准后写一条 status=active 的 Memory，
+# ID 固定为 memory_{proposal.id}；若是概念卡（concept_card）还要同步 upsert 概念表（concepts）。
 def approve_proposal(
     session: Session,
     proposal_id: str,
@@ -407,6 +411,8 @@ def create_memory(
     return row
 
 
+# 【版本链修订而非覆盖】修订一条 active 记忆时，不原地改内容，而是把旧的置为 superseded（已被取代，留作历史），
+# 新建一条带 supersedes_id 指针的新 active 记忆。和 Git commit 链 / 数据库 MVCC 的思路很像，可审计可回溯。
 def revise_memory(session: Session, memory_id: str, payload: dict[str, Any]) -> Memory:
     """修订：创建新版本（`supersedes_id`），旧版本置 `superseded`，保留历史（D97）。"""
     memory = require_memory(session, memory_id)
@@ -446,6 +452,7 @@ def normalized_payload_seed(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
+# 【撤销记忆】active -> revoked（撤销）后不再被召回；重复撤销幂等返回。注意历史 Run 已经引用过的内容不回滚，只是后续不再注入。
 def revoke_memory(
     session: Session, memory_id: str, *, reason: str | None = None
 ) -> Memory:
@@ -474,6 +481,8 @@ def revoke_memory(
 # ---------------------------------------------------------------------------
 
 
+# 【记忆召回硬过滤】只召回 status=active 的记忆（pending/superseded/revoked 一律不给模型看），
+# 且按 scope_work_id 过滤当前作品并附带全局记忆（include_global=True），防止把别的书的笔记串进当前讨论。
 def recall_memories(
     session: Session,
     *,
@@ -501,6 +510,7 @@ def recall_memories(
     return list(rows)[:limit]
 
 
+# 【最小必要上下文】注入给模型的记忆只挑核心文本摘要字段（如 ai_summary / learner_paraphrase），不附带证据原文切片，控制 token 体积。
 def recall_for_context(session: Session, *, work_id: str | None, limit: int = 8) -> list[dict]:
     """给模型上下文的最小字段：只含 active 记忆的类型、摘要与复述（不注入证据文本）。"""
     out: list[dict[str, Any]] = []

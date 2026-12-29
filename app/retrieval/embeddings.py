@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.config import Settings, get_settings
 
@@ -60,7 +60,9 @@ class OpenAICompatibleEmbeddingProvider:
         return self._parse(response)
 
     @retry(
-        retry=retry_if_exception_type(EmbeddingError),
+        retry=retry_if_exception(
+            lambda exc: isinstance(exc, EmbeddingError) and exc.retryable
+        ),
         stop=stop_after_attempt(2),
         wait=wait_exponential(multiplier=0.2, max=2),
         reraise=True,
@@ -73,11 +75,11 @@ class OpenAICompatibleEmbeddingProvider:
                 json={"model": self.model, "input": texts},
             )
         if response.status_code >= 400:
-            # 整批重试一次；4xx 多半是配置错误，仍交给上层转 degraded。
+            # 5xx 与 429 限流整批重试一次；其余 4xx 多半是配置错误，直接失败交上层处理。
             raise EmbeddingError(
                 "PROVIDER_UNAVAILABLE",
                 f"Embedding 返回 HTTP {response.status_code}",
-                retryable=response.status_code >= 500,
+                retryable=(response.status_code >= 500 or response.status_code == 429),
             )
         return response.json()
 

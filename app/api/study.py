@@ -95,6 +95,8 @@ def get_session_messages(
 # ---------------------------------------------------------------------------
 
 
+# 【注释纠偏】本文件顶部旧 docstring 提到 resume 仅占位、general-discussion 返回 422，那是 M11 时期的旧说明，现已过时：
+# resume（下方 post_resume）和 general-discussion 目前均已完整实现。本文件代码逻辑未做任何改动，此注释仅供学习参考。
 @router.post("/runs", status_code=202, response_model=StudyRunCreated)
 def post_run(
     body: RunCreate,
@@ -177,6 +179,8 @@ def get_trace(
 # ---------------------------------------------------------------------------
 
 
+# 【断点续传游标优先级】优先读浏览器原生 EventSource 自动重连时带上的 Last-Event-ID 请求头，
+# 其次才看手动拼在 URL 上的 after_sequence 查询参数。
 def _parse_cursor(last_event_id: str | None, after_sequence: str | None) -> int | None:
     """`Last-Event-ID` 头优先于 `after_sequence` 查询参数（spec 14.5）。"""
     raw = last_event_id if last_event_id not in (None, "") else after_sequence
@@ -188,6 +192,8 @@ def _parse_cursor(last_event_id: str | None, after_sequence: str | None) -> int 
         return None
 
 
+# 【SSE 报文格式】event 字段填事件类型（如 tool.started），id 填 sequence 序号（浏览器断线重连靠它当 Last-Event-ID），
+# data 字段填序列化后的完整 JSON 信封。sse-starlette 会拼成标准的 'event: ...\nid: ...\ndata: ...\n\n' 文本。
 def _sse_envelope(event: Any) -> dict[str, str]:
     data = json.dumps(
         {
@@ -207,6 +213,9 @@ def _sse_envelope(event: Any) -> dict[str, str]:
     }
 
 
+# 【SSE 事件流核心设计】不直连 worker 内存队列，而是每 50ms 轮询 SQLite agent_events 表里 sequence > 上次已发序号 的记录。
+# 好处：重启不丢、Worker 和 HTTP 进程解耦、天然支持 Last-Event-ID 精确补发。
+# 终态防丢尾巴：发现 Run 已进入终态后还会再补拉一次剩余事件（确保最后的 run.completed 等事件推送出去）再关闭流。
 async def _event_stream(run_id: str, cursor: int | None, request: Request) -> AsyncIterator[dict[str, str]]:
     store = SqliteEventStore(get_session_factory())
     last_sent = -1 if cursor is None else cursor

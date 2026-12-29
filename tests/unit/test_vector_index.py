@@ -185,3 +185,37 @@ def test_numpy_vector_index_scope_filters(session):  # noqa: ANN001
     hits = index.search(np.array([1.0, 0.0]), document_ids=["doc_s"], limit=5,
                         source_roles=["translator_note"])
     assert [hit.block_id for hit in hits] == ["blk_s1"]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_attempts"),
+    [(400, 1), (401, 1), (500, 2), (429, 2)],
+)
+def test_embedding_retry_only_for_5xx_and_429(monkeypatch, status_code: int, expected_attempts: int):  # noqa: ANN001
+    import httpx
+
+    attempts = []
+
+    def handler(request):  # noqa: ANN001
+        attempts.append(request.url.path)
+        return httpx.Response(status_code, json={"error": "boom"})
+
+    provider = embeddings.OpenAICompatibleEmbeddingProvider(
+        base_url="https://example.test/v1",
+        api_key="sk-test",
+        model="m",
+        dim=4,
+    )
+    original = httpx.Client
+
+    class MockClient(original):  # noqa: N801
+        def __init__(self, *args, **kwargs):  # noqa: ANN001, ANN002
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr("app.retrieval.embeddings.httpx.Client", MockClient)
+    with pytest.raises(embeddings.EmbeddingError) as info:
+        provider.embed(["道"])
+    assert info.value.code == "PROVIDER_UNAVAILABLE"
+    assert info.value.retryable is (status_code in (429, 500))
+    assert len(attempts) == expected_attempts

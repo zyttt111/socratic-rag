@@ -1059,10 +1059,17 @@ M6 的实现固定为前者：精确检索是只读路径，不写 `spans`，也
 - 统一走 OpenAI 兼容的 `/v1/embeddings`（`EMBEDDING_PROVIDER` 仅作能力标识），
   由 `EMBEDDING_BASE_URL` 指向端点；密钥只从环境读取。
 - 只发送当前 Block 文本，不发送文件名、路径、笔记或整本书；日志只记录计数、耗时与错误码。
-- 批量大小取 `EMBEDDING_BATCH_SIZE`；批量失败整批重试一次，仍失败则该文档语义索引
-  `status=degraded`，精确检索不受影响。
+- 批量大小取 `EMBEDDING_BATCH_SIZE`；批量失败整批重试一次（仅对 `retryable=true` 的
+  `EmbeddingError` 重试，即 HTTP 5xx、429 与网络错误；其余 4xx 与维度/格式校验错误不重试，
+  2026-12-28 修订），仍失败则该文档语义索引 `status=degraded`，精确检索不受影响。
 - 未配置 Embedding 时，`search_semantic` 返回 `INDEX_NOT_READY`；`search_hybrid` 降级为精确检索，
   响应标 `mode=exact` 与 `degraded_reason=embedding_unavailable`，**不得声称完成了 Hybrid**。
+- 已配置 Embedding 但运行时调用抛 `EmbeddingError`（2026-12-28 新增）：`search_semantic` 与
+  `search_hybrid` 均降级返回精确检索结果，标 `mode="exact"`、`degraded_reason="embedding_unavailable"`，
+  并在 `notes` 注明“Embedding 服务调用失败，已降级为精确检索；未使用语义召回。”；
+  `search_semantic` 不再因此把工具失败或裸异常抛给模型。索引未就绪（`INDEX_NOT_READY`）与范围
+  无证据（`NO_EVIDENCE`）等 `ServiceError` 保持原契约不吞掉；若 `search_semantic` 降级精确检索
+  自身失败（如单字查询不满足 bigram 最小长度），改抛 `PROVIDER_UNAVAILABLE`（503，可重试）。
 
 **`VectorIndex` Protocol**
 
@@ -1389,11 +1396,10 @@ Provider 具体字段只能留在 Adapter 内。业务层不得直接依赖某�
   `{"id": str, "name": str, "arguments": dict}` 形状（arguments 已解析为对象，不保留厂商 JSON 字符串）。
 - `usage` 允许为空 dict；有数据时至少包含 `input_tokens`／`output_tokens`（可缺省），
   不得伪造 Token 数字（17.7）。
-- `response_schema` 在 M9 **只透传**，不在网关内强制结构化输出；强制校验留给 M13。
+- `response_schema`（2026-12-28 修订）：当 `response_schema` 非空且 `tools` 为空（结构化整理／修复调用）时，Adapter 必须向模型 API 传递原生 JSON 输出约束——`openai` 兼容端点传 `response_format={"type": "json_object"}` 并把目标 JSON Schema 追加到最后一条 system 消息（避免严格 `json_schema` 在 DeepSeek 等兼容端点 400）；`anthropic` 传 `response_format=<JSON Schema dict>`（由 LangChain 转为原生 `output_config.format` JSON Schema）。`tools` 非空的工具调用轮不设置 `response_format`，避免干扰 `tool_calls`。响应仍由 M13 `parse_study_answer` + Pydantic 做强制校验，网关不替代业务校验。
 - `MODEL_PROVIDER` 未配置、未知或缺少 `MODEL_API_KEY` 时，工厂返回 `None`；调用方按
   `PROVIDER_UNAVAILABLE` 处理。`/api/v1/capabilities` 如实报告 `llm=false`。
-- 超时（`MODEL_TIMEOUT_SECONDS`）在 Adapter 内落实；对 5xx／网络错误重试一次，2 次后
-  转 `PROVIDER_UNAVAILABLE`（或 `TIMEOUT`）；不得把厂商原始异常类型泄漏到业务层。
+- 超时（`MODEL_TIMEOUT_SECONDS`）在 Adapter 内落实；`ChatModel` 实例按 `_AdapterConfig` 缓存复用以复用 HTTP 连接池。对 5xx／网络错误／超时重试一次（最多 2 次尝试，退避 `0.2s`）；对 **HTTP 429／RateLimitError** 最多尝试 3 次并按 `0.5s`／`1.0s` 指数退避，耗尽后转 `PROVIDER_UNAVAILABLE`（`retryable=True`，由 Loop 错误策略决定后续）；其余 4xx 不重试；不得把厂商原始异常类型泄漏到业务层。
 - 网关产生的事件由调用方（M10 Loop）发出；M9 不为 `complete()` 自动写库。
 - **历史回放形状（v1.6，M10）**：`messages` 是中性字典，不绑定任一厂商。Loop 追加历史时：
   - assistant 轮：`{"role": "assistant", "content": str, "tool_calls": [{"id": str, "name": str, "arguments": dict}]}`
@@ -1522,9 +1528,13 @@ async def run_agent(request, model, tools, events, cancel_token):
             return cancelled_result()              # 事件由调用方统一发
 
         events.emit("model.started", {"step": step})
-        response = await model.complete(
-            ModelRequest(messages=messages, tools=tools.schemas())
+        # 2026-12-28 修订：模型调用与 cancel_token.wait_async() 并发等待；
+        # 等待期间取消立即取消模型 task 并返回 cancelled，不发 model.completed。
+        response = await model.complete_cancellable(
+            ModelRequest(messages=messages, tools=tools.schemas()), cancel_token
         )
+        if cancel_token.cancelled:
+            return cancelled_result()
         events.emit("model.completed", {"step": step, "usage": response.usage})
 
         if not response.tool_calls:
@@ -1544,8 +1554,10 @@ async def run_agent(request, model, tools, events, cancel_token):
 
             if not result.ok:
                 consecutive_failures += 1
-                if strategy is not None:
+                # INVALID_ARGUMENTS 未执行检索，不消耗检索策略次数（2026-12-28 修订）
+                if strategy is not None and result.error.code != "INVALID_ARGUMENTS":
                     failed_strategies.add(strategy)
+                # INVALID_ARGUMENTS 不进入 STOP_ON_FAILURE，回填 details.errors 让模型改参
                 if _is_stop_code(result.error.code) and not result.error.retryable:
                     return _stop_for_error(result.error)  # 见 9.6 停止条件表
                 if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES:
@@ -1574,10 +1586,11 @@ async def run_agent(request, model, tools, events, cancel_token):
 
 | 触发 | M10 结果 | Run 错误码 / 状态 |
 |---|---|---|
-| 用户取消（模型调用前、工具批后、模型返回后都检查） | `status=cancelled` | M11 置 `cancelled` |
+| 用户取消（模型调用前、模型等待期间、模型返回后、工具执行期间与工具批后都检查；2026-12-28 修订） | `status=cancelled` | M11 置 `cancelled` |
 | 工具返回 `CONTEXT_REQUIRED` | `status=needs_user_input`（直接 Loop）；图路径 `resolve_context` 无法确定时走 `ask_user` 中断（11.7） | 直接 Loop 置 `completed`（`final_payload.status=needs_user_input`）；图路径置 `awaiting_confirmation` |
-| 工具返回 `NO_EVIDENCE`（任何不可重试的搜索失败都视为“这一路已试尽”） | `status=needs_user_input` | 同上 |
-| 工具返回 `SPAN_INTEGRITY_ERROR` / `INVALID_ARGUMENTS` / `PERMISSION_DENIED` | `status=failed`，`error_code=该码` | M11 置 `failed` |
+| 工具返回 `NO_EVIDENCE`（任何不可重试且非参数错误的搜索失败都视为“这一路已试尽”） | `status=needs_user_input` | 同上 |
+| 工具返回 `INVALID_ARGUMENTS`（2026-12-28 修订） | 不立即停止：`error.retryable` 仍为 `false`（服务端不自动重试相同参数），但 Loop 把 `details.errors` 随 Observation 回填模型自我改参；不加入检索“已试尽”集合；计入连续失败，连续达到 `AGENT_MAX_TOOL_FAILURES` 后转 `TOO_MANY_TOOL_FAILURES` | 自我纠正成功则继续；熔断则 M11 置 `failed` |
+| 工具返回 `SPAN_INTEGRITY_ERROR` / `PERMISSION_DENIED` | `status=failed`，`error_code=该码` | M11 置 `failed` |
 | 工具返回 `CANCELLED` | `status=cancelled` | M11 置 `cancelled` |
 | 连续工具失败 ≥ `AGENT_MAX_TOOL_FAILURES` | `status=failed`，`error_code=TOO_MANY_TOOL_FAILURES` | M11 置 `failed` |
 | 模型轮次 ≥ `AGENT_MAX_STEPS` | `status=failed`，`error_code=MAX_STEPS_EXCEEDED` | M11 置 `failed` |
@@ -1586,7 +1599,8 @@ async def run_agent(request, model, tools, events, cancel_token):
 补充规则：
 
 - **每种检索策略在一次 Run 内最多试一次**：`search_exact` 与 `search_semantic` 各自在首次
-  失败（任何 `ok=false`）后进入“已试尽”集合；模型再次请求任一已试尽的检索工具时，Loop 立即
+  失败（`ok=false` 且错误码非 `INVALID_ARGUMENTS`；参数格式错误未真正执行检索，2026-12-28 修订）
+  后进入“已试尽”集合；模型再次请求任一已试尽的检索工具时，Loop 立即
   以 `NO_EVIDENCE` 结束，不再发起该次工具调用。`read_span` / `read_neighbors` / `find_concept_mentions`
   不受此限，但仍计入连续失败熔断。M12 的 `refine_retrieval` 不得绕过该集合。
 - **成功即清零**：连续失败计数在任一工具成功时归零；阈值按调用粒度递增、按批检查。
@@ -1676,8 +1690,10 @@ run.cancelled
   脚本）保持 `null`。工具层不直接写 `spans` 表，仍交给 `materialize_span`（8.2.2）。
 - 工具调用上下文 `ToolContext` 携带 `run_id`、`session_id`、`settings`、取消令牌与当前 `step`；
   它只用于计时、日志、事件与写入归属，不作为工具参数暴露给模型。
-- 取消检查在调用前与线程返回后各做一次；已取消的调用即使完成也返回 `CANCELLED`，
-  但已发生的幂等写库不回滚（不承诺撤销副作用，M9 工具本身也不应产生非幂等副作用）。
+- 取消检查在调用前、等待开始（`started` 阶段轮询）与等待执行完成（`executed` 阶段轮询）期间
+  持续进行，并在线程返回后再做一次（2026-12-28 修订：取消后不再阻塞至 `TOOL_TIMEOUT_SECONDS`）；
+  已取消的调用立即返回 `CANCELLED`（只发一次 `tool.finished`），后台线程自然结束后结果丢弃、
+  不回填模型，已发生的幂等写库不回滚（不承诺撤销副作用，M9 工具本身也不应产生非幂等副作用）。
 
 **返回体上限（v1.5，M9）**：
 
@@ -2130,7 +2146,7 @@ interrupt: dict | None               # 11.7 的中断描述（kind / proposal_id
 
 | 当前中断 | `decision` | 行为 |
 |---|---|---|
-| `ask_user` | `select`（`selected_choice` 必填，匹配 `candidates` 的 `block_id` 或 `document_id`） | `awaiting_confirmation → running`，发 `run.resumed`，把选中的 Anchor 写回 `StudyState`，从 `resolve_context` 之后继续 |
+| `ask_user` | `select`（`selected_choice` 必填，匹配 `candidates` 的 `block_id`、`document_id` 或 `author_key`） | `awaiting_confirmation → running`，发 `run.resumed`，按 `Command(resume={"decision": "select", "selected_choice": ...})` 恢复；`block_id`/`document_id` 候选把解析后的有效 Anchor 写回 `StudyState`（作者候选把真实 `author_key` 写入 `scope.author_keys`），经条件边进入 `load_learner_context`；若恢复后 `context_failed=true` 或非 compare 模式仍无 Anchor，路由到 `insufficient_evidence` 确定性拒答，不得进入 `run_agent_loop` |
 | `ask_user` | 其它 | 422 `INVALID_ARGUMENTS`（`details.reason="invalid_decision"`） |
 | `await_confirmation` | `reject` | 标记提案 `rejected`（若提案行存在），发 `run.resumed`，随后 `completed`（`final_payload.warnings` 含拒绝说明） |
 | `await_confirmation` | `approve` | 提案置 `approved` 并创建 `memories(active)`（最小实现；完整记忆 API 归 M15），发 `run.resumed`，随后 `completed` |
@@ -4548,7 +4564,7 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D39 | `AgentDraft` 改为 `AgentLoopResult`（9.8），恒带 `validated=False` | M11 早于 M13，draft 不是最终答案；用显式字段防止被当作已校验引用来源 |
 | D40 | M10 只发 `model.started`/`model.completed`；`tool.*` 由 ToolRuntime 经 `ToolContext.step` 发出；`run.*` 归 M11 | 事件所有权单一，避免重复；step 经上下文传递而非包装 sink，保持 M9 API 不变 |
 | D41 | 历史回放使用项目中性形状，Adapter 负责映射为 LangChain／厂商格式；空或重复 `call.id` 由 Loop 生成确定性 ID | 真实 Provider 拒绝“tool 消息无前置 tool_calls”；FakeGateway 无法暴露该问题，故在 Adapter 边界补映射与测试 |
-| D42 | `STOP_ON_FAILURE` 由 9.4 表推导（全部不可重试码），`NEEDS_USER_INPUT` 为 `{CONTEXT_REQUIRED, NO_EVIDENCE}` | 不在两处重复维护错误码；9.4 表变更自动生效 |
+| D42 | `STOP_ON_FAILURE` 由 9.4 表推导（全部不可重试码减去 `CANCELLED` 与 `SELF_CORRECTABLE_CODES={"INVALID_ARGUMENTS"}`；2026-12-28 修订），`NEEDS_USER_INPUT` 为 `{CONTEXT_REQUIRED, NO_EVIDENCE}` | 不在两处重复维护错误码；9.4 表变更自动生效；`INVALID_ARGUMENTS` 的 `retryable=false` 只约束服务端不自动重试，Loop 把参数错误交模型自我修正并受连续失败熔断兜底 |
 | D43 | M10 创建/推进 Run 状态仍属 M11；Loop 只读 settings 与注入的 model/tools | D35 的分层延续：Loop 可单测、可嵌入 LangGraph（M12），不拥有生命周期 |
 
 ### A.11 v1.7 Run 执行、图与缺陷修正决策（2026-12-15）

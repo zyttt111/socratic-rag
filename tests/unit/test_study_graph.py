@@ -22,7 +22,34 @@ from app.harness.events import EventEmitter, SqliteEventStore
 def test_after_resolve_context_routes_to_ask_user_or_learner_context():
     assert after_resolve_context(StudyState(context_failed=True)) == "ask_user"
     assert after_resolve_context(StudyState(context_failed=False)) == "load_learner_context"
-    assert after_ask_user(StudyState()) == "load_learner_context"
+
+
+def test_after_ask_user_only_proceeds_when_context_resolved():
+    # 非 compare 模式恢复后已有有效 Anchor → 正常继续
+    assert (
+        after_ask_user(
+            StudyState(mode="locate", context_failed=False, anchor={"block_id": "blk_1"})
+        )
+        == "load_learner_context"
+    )
+    # compare 作者候选恢复后可能没有 Anchor，但 context_failed=False → 允许继续
+    assert (
+        after_ask_user(
+            StudyState(mode="compare", context_failed=False, scope={"author_keys": ["plato"]})
+        )
+        == "load_learner_context"
+    )
+    # 恢复后 context_failed=True 或无 Anchor（非 compare）→ 确定性拒答，不进入 Loop
+    assert (
+        after_ask_user(
+            StudyState(mode="locate", context_failed=True, anchor={"block_id": "blk_1"})
+        )
+        == "insufficient_evidence"
+    )
+    assert (
+        after_ask_user(StudyState(mode="locate", context_failed=False, anchor=None))
+        == "insufficient_evidence"
+    )
 
 
 def test_after_agent_loop_and_collect_evidence_stop_on_loop_outcome():

@@ -17,6 +17,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Protocol
 
 from app.config import Settings, get_settings
@@ -28,14 +29,26 @@ DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 SUPPORTED_PROVIDERS = ("openai", "anthropic")
 
 
+# 【小白导读】网关统一错误类型：把 OpenAI / Anthropic / 网络库五花八门的异常收敛成固定错误码。
+# max_attempts 控制“最多尝试几次”（含首次）；rate_limited 用来区分 429 限流与普通 5xx 的退避时长。
 class GatewayError(Exception):
     """网关统一错误；`code` 来自 spec 9.4，业务层不接触厂商异常类型。"""
 
-    def __init__(self, code: str, message: str, retryable: bool = False):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        retryable: bool = False,
+        *,
+        max_attempts: int = 2,
+        rate_limited: bool = False,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.max_attempts = max_attempts
+        self.rate_limited = rate_limited
 
 
 class ModelGateway(Protocol):
@@ -103,6 +116,9 @@ def _to_response(message: Any, *, role: str) -> ModelResponse:
     )
 
 
+# 【小白导读】消息协议翻译官：把项目自定义的中性消息字典翻译成 LangChain ChatModel 认识的格式。
+# 最关键的一对映射：中性 assistant.tool_calls[{id,name,arguments}] <-> LangChain {id,name,args}，
+# 以及 role='tool' 必须带上 tool_call_id（模型靠它把工具结果和之前的调用请求对上号）。
 def _messages_for_lc(request: ModelRequest, *, provider: str) -> list[dict[str, Any]]:
     """统一消息格式转 LangChain dict；只做角色与内容形状校验，不做语义改写。
 
@@ -145,6 +161,8 @@ def _tool_calls_for_lc(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 @dataclass
+# 【小白导读】测试专用的假模型：按预先写好的剧本依次返回回复，或接收 callable 动态生成回复。
+# 它让 524 个后端测试不需要真实 API Key、不花一分钱就能离线跑通整个 Agent Loop 和 LangGraph。
 class FakeModelGateway:
     """离线测试用的脚本化网关。
 
@@ -182,8 +200,14 @@ class _AdapterConfig:
     provider: str
 
 
+@lru_cache(maxsize=16)
+# 【工程细节】lru_cache 缓存 ChatModel 实例：底层复用 HTTP 连接池（类似 Java 复用 OkHttpClient）。
+# max_retries=0：关掉 LangChain 自带重试，重试只在下面的网关层统一做，避免两层重试叠加成 4~9 倍请求。
 def _build_chat_model(config: _AdapterConfig) -> Any:
-    """构造 LangChain ChatModel；import 放这里，未配置模型的进程不加载厂商 SDK。"""
+    """构造并缓存 LangChain ChatModel，复用底层 HTTP 连接池。
+
+    测试 monkeypatch 本函数时会直接替换模块级符号，不受缓存影响。
+    """
     if config.provider == "openai":
         from langchain_openai import ChatOpenAI
 
@@ -207,38 +231,82 @@ def _build_chat_model(config: _AdapterConfig) -> Any:
     raise GatewayError("PROVIDER_UNAVAILABLE", f"未知 MODEL_PROVIDER：{config.provider}")
 
 
+def _with_schema_hint(
+    messages: list[dict[str, Any]], schema: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """把目标 JSON Schema 追加到最后一条 system 消息（不改原列表，重试不重复追加）。"""
+    hint = (
+        "\n\n请严格输出符合以下 JSON Schema 的 JSON 对象，不要输出 JSON 以外的任何内容：\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
+    copied = [dict(message) for message in messages]
+    for index in range(len(copied) - 1, -1, -1):
+        if copied[index].get("role") == "system":
+            copied[index]["content"] = f"{copied[index].get('content') or ''}{hint}"
+            return copied
+    return [{"role": "system", "content": hint.strip()}, *copied]
+
+
 @dataclass(frozen=True)
 class _LangChainGateway:
     """共享的 LangChain Adapter 主体；厂商差异只在 `_build_chat_model`。"""
 
     config: _AdapterConfig
 
+    # 【小白导读】网关完整调用流程：翻译消息 -> 判断结构化模式 -> 调用底层模型（失败按错误类型重试）-> 转回中性响应。
+    # structured 只在“有 response_schema 且本轮不带工具”时开启，避免和 function calling 的格式约束打架。
     async def complete(self, request: ModelRequest) -> ModelResponse:
-        try:
-            messages = _messages_for_lc(request, provider=self.config.provider)
-        except GatewayError:
-            raise
+        messages = _messages_for_lc(request, provider=self.config.provider)
+        structured = bool(request.response_schema and not request.tools)
+        if structured and self.config.provider == "openai":
+            messages = _with_schema_hint(messages, request.response_schema or {})
         attempts = 0
         while True:
             attempts += 1
             try:
-                message = await self._invoke(messages, request)
+                message = await self._invoke(messages, request, structured=structured)
                 break
+            # 【重试策略】只有 retryable=True 且未达 max_attempts 才重试；429 退避 0.5*n 秒，其他网络/5xx 退避 0.2*n 秒。
+            # 非重试错误（如 4xx 参数/鉴权错误）直接抛出给上层，绝不盲目重试浪费钱。
             except GatewayError as exc:
-                if not exc.retryable or attempts >= 2:
+                if not exc.retryable or attempts >= exc.max_attempts:
                     raise
-                await asyncio.sleep(0.2 * attempts)
+                delay = 0.5 * attempts if exc.rate_limited else 0.2 * attempts
+                await asyncio.sleep(delay)
             except Exception as exc:  # noqa: BLE001 - 未识别的异常不得泄漏给业务层
                 logger.warning("模型调用出现未识别异常：%s", type(exc).__name__)
                 raise GatewayError("INTERNAL_ERROR", "模型调用失败。") from None
         return _to_response(message, role=self.config.provider)
 
-    async def _invoke(self, messages: list[dict[str, Any]], request: ModelRequest) -> Any:
+    async def _invoke(
+        self, messages: list[dict[str, Any]], request: ModelRequest, *, structured: bool = False
+    ) -> Any:
         model = _build_chat_model(self.config)
         runnable = model.bind_tools(request.tools) if request.tools else model
+        if structured:
+            # OpenAI 兼容端点（含 DeepSeek）普遍支持 json_object，严格 json_schema 易 400；
+            # Anthropic 原生 output_config.format 接收 JSON Schema（langchain 自动转换）。
+            if self.config.provider == "openai":
+                # 【踩坑经验】OpenAI 兼容厂商（如 DeepSeek）对严格 json_schema 支持不一，容易 400；
+                # 所以 OpenAI 端用 json_object + system 末尾附 Schema，Anthropic 用原生 response_format。
+                runnable = runnable.bind(response_format={"type": "json_object"})
+            elif self.config.provider == "anthropic":
+                runnable = runnable.bind(response_format=request.response_schema)
         try:
             return await runnable.ainvoke(messages)
+        except GatewayError:
+            raise
         except Exception as exc:  # noqa: BLE001
+            # 【异常分类表】429 -> PROVIDER_UNAVAILABLE（可重试，最多 3 次）；网络/5xx -> 最多 2 次；
+            # timeout -> TIMEOUT（retryable=True，最多 2 次）；其余 4xx 默认 retryable=False 不重试。
+            if _is_rate_limit(exc):
+                raise GatewayError(
+                    "PROVIDER_UNAVAILABLE",
+                    "模型服务限流（429），稍后重试。",
+                    retryable=True,
+                    max_attempts=3,
+                    rate_limited=True,
+                ) from exc
             if _is_transient(exc):
                 raise GatewayError(
                     "PROVIDER_UNAVAILABLE", "模型服务暂时不可用。", retryable=True
@@ -248,10 +316,24 @@ class _LangChainGateway:
             raise
 
 
-def _is_transient(exc: Exception) -> bool:
-    """保守判定：只把网络/5xx 视为可重试，4xx 配置错误不重试。"""
+def _status_code(exc: Exception) -> int | None:
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
-    if isinstance(status, int) and status >= 500:
+    return status if isinstance(status, int) else None
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    if _status_code(exc) == 429:
+        return True
+    name = type(exc).__name__.lower()
+    return "ratelimit" in name or "rate_limit" in name
+
+
+def _is_transient(exc: Exception) -> bool:
+    """网络/5xx/429 视为可重试；其余 4xx 配置或参数错误不重试。"""
+    if _is_rate_limit(exc):
+        return True
+    status = _status_code(exc)
+    if status is not None and status >= 500:
         return True
     name = type(exc).__name__.lower()
     return any(token in name for token in ("connection", "apiconnection", "internalserver"))
