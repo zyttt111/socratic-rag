@@ -170,6 +170,37 @@ def test_read_span_rejects_overlong_interval_before_materialize(api: TestClient,
         assert session.query(Span).filter(Span.block_id == block.id).count() == 0
 
 
+def test_read_span_out_of_bounds_returns_invalid_arguments_with_length(api: TestClient, runtime: ToolRuntime):  # noqa: ANN001
+    """v1.21：end 超过块长返回 INVALID_ARGUMENTS + block_length/valid_range，供模型改参；不物化 Span。"""
+    document_id = _import_ready(api, ENGLISH)["document_id"]
+    block = _first_block(document_id)
+    result = asyncio.run(
+        runtime.execute(
+            "read_span",
+            {"block_id": block.id, "start": 0, "end": len(block.text) + 1},
+            context=ToolContext(),
+        )
+    )
+    assert result.ok is False
+    assert result.error.code == "INVALID_ARGUMENTS"
+    assert result.error.details["block_id"] == block.id
+    assert result.error.details["block_length"] == len(block.text)
+    assert result.error.details["valid_range"] == [0, len(block.text)]
+    # 其他非法坐标仍由参数模型拒绝（INVALID_ARGUMENTS），不物化 Span
+    for start, end in ((5, 3), (-1, 5), (0, 0)):
+        other = asyncio.run(
+            runtime.execute(
+                "read_span",
+                {"block_id": block.id, "start": start, "end": end},
+                context=ToolContext(),
+            )
+        )
+        assert other.ok is False, (start, end)
+        assert other.error.code == "INVALID_ARGUMENTS"
+    with repo_db.get_session_factory()() as session:
+        assert session.query(Span).filter(Span.block_id == block.id).count() == 0
+
+
 def test_service_error_maps_to_tool_error_with_retryable_flag(api: TestClient, runtime: ToolRuntime):  # noqa: ANN001
     result = asyncio.run(
         runtime.execute(

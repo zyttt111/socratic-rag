@@ -375,6 +375,8 @@ def test_context_required_maps_to_needs_user_input_payload(api: TestClient):  # 
 
 
 def test_forged_span_fails_and_keeps_evidence_in_message(api: TestClient):  # noqa: ANN001
+    """v1.21：越界坐标走 INVALID_ARGUMENTS 自我改参；这里验证模型不改参时最终熔断为
+    TOO_MANY_TOOL_FAILURES，且已读证据保留在 system 消息里。"""
     document_id = _import_ready(api, ENGLISH)["document_id"]
     anchor = _anchor_for(document_id)
     session = _create_session(api, document_id, anchor)
@@ -422,17 +424,19 @@ def test_forged_span_fails_and_keeps_evidence_in_message(api: TestClient):  # no
                     finish_reason="tool_calls",
                 ),
                 forged_second_call,
+                forged_second_call,
+                forged_second_call,
             ]
         )
     )
     created = _start_run(api, session["id"], anchor)
     run = _wait_terminal(api, created["run_id"])
     assert run["status"] == "failed"
-    assert run["error_code"] == "SPAN_INTEGRITY_ERROR"
+    assert run["error_code"] == "TOO_MANY_TOOL_FAILURES"
     assert run["final_payload"] is None
     messages = api.get(f"/api/v1/study/sessions/{session['id']}/messages").json()["items"]
     assert messages[-1]["role"] == "system"
-    assert messages[-1]["content"]["error_code"] == "SPAN_INTEGRITY_ERROR"
+    assert messages[-1]["content"]["error_code"] == "TOO_MANY_TOOL_FAILURES"
 
 
 # ---------------------------------------------------------------------------

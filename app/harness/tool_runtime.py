@@ -45,6 +45,7 @@ from app.domain.models import (
 )
 from app.harness.cancellation import CancellationToken, CancelledError
 from app.logging import reset_run_id, set_run_id
+from app.repository import books as books_repo
 from app.repository.db import get_session_factory
 from app.retrieval import context as context_service
 from app.services import evidence as evidence_service
@@ -165,6 +166,33 @@ def _read_span(session: Session, args: ReadSpanArgs, context: ToolContext) -> Sp
             422,
             {"block_id": args.block_id, "start": args.start, "end": args.end},
         )
+    # v1.21（N1.1 真实模型联调）：坐标越界属于模型可自我改参的 INVALID_ARGUMENTS，
+    # 不是原文篡改的 SPAN_INTEGRITY_ERROR。这里在调用证据服务前先预检，
+    # 并返回 block_length / valid_range 供模型下一轮改参（不物化 Span）。
+    if args.span_id is None and args.block_id is not None:
+        block = books_repo.get_block(session, args.block_id)
+        if block is not None:
+            block_length = len(block.text)
+            if (
+                args.start is None
+                or args.end is None
+                or args.start < 0
+                or args.end < 0
+                or args.start >= args.end
+                or args.end > block_length
+            ):
+                raise ServiceError(
+                    "INVALID_ARGUMENTS",
+                    "read_span 坐标越界：需满足 0 <= start < end <= block_length。",
+                    422,
+                    {
+                        "block_id": args.block_id,
+                        "start": args.start,
+                        "end": args.end,
+                        "block_length": block_length,
+                        "valid_range": [0, block_length],
+                    },
+                )
     view = evidence_service.read_span(
         session,
         span_id=args.span_id,
@@ -343,7 +371,11 @@ def build_default_registry(settings: Settings | None = None) -> dict[str, ToolSp
         ),
         "read_span": ToolSpec(
             name="read_span",
-            description="读取既有证据，或用坐标物化并读取证据；exact_text 由后端现切。",
+            description=(
+                "读取既有证据，或用坐标物化并读取证据；exact_text 由后端现切。"
+                "坐标必须满足 0 <= start < end <= 块长度（可先 read_neighbors 读取 blocks[].text，"
+                "或 read_span(span_id=...) 取整段）；越界会返回 INVALID_ARGUMENTS 并附 block_length。"
+            ),
             args_model=ReadSpanArgs,
             permission="read_only",
             handler=_read_span,

@@ -2,7 +2,7 @@
 
 验证：
 - 脚本化模型驱动 resolve → search → read_span → draft，Span 真正物化；
-- 伪造/越界 Span 被证据服务拒绝，Loop 立即停止；
+- 越界坐标返回 INVALID_ARGUMENTS 供模型改参（v1.21）；哈希被篡改的 Span 仍以 SPAN_INTEGRITY_ERROR 立即停止；
 - 事件写入 `agent_events`（sequence 连续、工具事件带 step）；
 - 取消路径不发起新的模型调用；
 - M10 只发事件、不推进 `study_runs` 状态（终态留给 M11）。
@@ -163,14 +163,29 @@ def test_locate_vertical_slice_materializes_span_and_delivers_draft(
         assert run.status == RunStatus.RUNNING.value
 
 
-def test_forged_span_is_rejected_and_loop_stops(api: TestClient):  # noqa: ANN001
+def test_out_of_bounds_read_span_returns_invalid_arguments_for_self_correction(api: TestClient):  # noqa: ANN001
+    """v1.21（N1.1）：坐标越界是可自我改参的 INVALID_ARGUMENTS，不物化 Span、不直接终止 Loop。"""
     document_id = _import_ready(api, ENGLISH)["document_id"]
     anchor = _anchor_for(document_id)
-    run_id = _run_row(document_id, run_id="run_m10_forged")
+    run_id = _run_row(document_id, run_id="run_m10_oob")
     emitter = EventEmitter(run_id, SqliteEventStore(repo_db.get_session_factory()))
     block = _first_paragraph(document_id)
 
-    # 越界坐标 → 证据服务必须拒绝（SPAN_INTEGRITY_ERROR），Loop 不得继续请求模型。
+    def corrected_call(request: Any) -> ModelResponse:
+        # 模型收到 INVALID_ARGUMENTS + block_length 后改参重试
+        payload = json.loads(request.messages[-1]["content"])
+        assert payload["error"]["code"] == "INVALID_ARGUMENTS"
+        details = payload["error"]["details"]
+        assert details["block_length"] == len(block.text)
+        assert details["valid_range"] == [0, len(block.text)]
+        return ModelResponse(
+            assistant_message={"role": "assistant", "content": ""},
+            tool_calls=[
+                {"id": "call_fixed", "name": "read_span", "arguments": {"block_id": block.id, "start": 0, "end": len(block.text)}}
+            ],
+            finish_reason="tool_calls",
+        )
+
     model = FakeModelGateway(
         responses=[
             ModelResponse(
@@ -180,21 +195,66 @@ def test_forged_span_is_rejected_and_loop_stops(api: TestClient):  # noqa: ANN00
                 ],
                 finish_reason="tool_calls",
             ),
+            corrected_call,
+            ModelResponse(assistant_message={"role": "assistant", "content": "完成"}, finish_reason="stop"),
         ]
     )
     with ToolRuntime(event_sink=event_sink_for(emitter)) as runtime:
         result = asyncio.run(
             AgentLoop(model=model, tools=runtime, emitter=emitter, run_id=run_id).run(
-                AgentLoopRequest(question="伪造引文", mode=StudyMode.LOCATE, anchor=anchor, scope=BookScope(document_ids=[document_id]))
+                AgentLoopRequest(question="越界改参", mode=StudyMode.LOCATE, anchor=anchor, scope=BookScope(document_ids=[document_id]))
+            )
+        )
+    assert result.status == "draft"
+    assert result.evidence_span_ids
+    with repo_db.get_session_factory()() as session:
+        assert session.query(Span).filter(Span.block_id == block.id).count() == 1
+    events = list_events(SqliteEventStore(repo_db.get_session_factory()), run_id)
+    codes = [e.payload.get("code") for e in events if e.event_type == "tool.finished"]
+    assert codes[0] == "INVALID_ARGUMENTS"
+    assert codes[-1] is None
+
+
+def test_tampered_quote_hash_still_stops_loop_with_integrity_error(api: TestClient):  # noqa: ANN001
+    """哈希不一致（原文被改）仍是 SPAN_INTEGRITY_ERROR，Loop 立即停止。"""
+    document_id = _import_ready(api, ENGLISH)["document_id"]
+    anchor = _anchor_for(document_id)
+    run_id = _run_row(document_id, run_id="run_m10_tampered")
+    emitter = EventEmitter(run_id, SqliteEventStore(repo_db.get_session_factory()))
+    block = _first_paragraph(document_id)
+    # 先正常物化一个 Span，然后篡改 Block 原文
+    from app.services import evidence as evidence_service
+
+    with repo_db.get_session_factory()() as session:
+        span = evidence_service.materialize_span(session, block_id=block.id, start=0, end=min(8, len(block.text)))
+        session.commit()
+        span_id = span.id
+        live = session.get(Block, block.id)
+        live.text = "篡改" + live.text
+        session.commit()
+
+    model = FakeModelGateway(
+        responses=[
+            ModelResponse(
+                assistant_message={"role": "assistant", "content": ""},
+                tool_calls=[
+                    {"id": "call_tampered", "name": "read_span", "arguments": {"span_id": span_id}}
+                ],
+                finish_reason="tool_calls",
+            ),
+        ]
+    )
+    with ToolRuntime(event_sink=event_sink_for(emitter)) as runtime:
+        result = asyncio.run(
+            AgentLoop(model=model, tools=runtime, emitter=emitter, run_id=run_id).run(
+                AgentLoopRequest(question="篡改引文", mode=StudyMode.LOCATE, anchor=anchor, scope=BookScope(document_ids=[document_id]))
             )
         )
     assert result.status == "failed"
     assert result.error_code == "SPAN_INTEGRITY_ERROR"
     assert len(model.requests) == 1
-    with repo_db.get_session_factory()() as session:
-        assert session.query(Span).filter(Span.block_id == block.id).count() == 0
     events = list_events(SqliteEventStore(repo_db.get_session_factory()), run_id)
-    assert [e.event_type for e in events][-1] == "tool.finished"
+    assert events[-1].event_type == "tool.finished"
     assert events[-1].payload["code"] == "SPAN_INTEGRITY_ERROR"
 
 

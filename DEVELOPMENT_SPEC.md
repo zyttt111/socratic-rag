@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.20（2026-12-24）  
+> 文档状态：开发基线 v1.21（2026-12-30）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -45,6 +45,8 @@
 **v1.19 变更（2026-12-23，M20 概念页、记忆页与导出 + EX5 笔记管理）**：不新增数据库迁移，只扩展 14.7／14.8 与前端页面契约：①`GET /api/v1/export` 新增 `format=json|markdown`（默认 `json`，既有响应不变；`format=markdown` 返回 `text/markdown`，正文含 `schema_version` 与 `exported_at`，AI 摘要／用户复述／AI 笔记／用户笔记分层，默认不含原书文件、`source_path`、密钥），响应 JSON 顶层新增 `settings`（仅非敏感配置：模型／Embedding provider 与模型名、检索上限；永不包含 API Key、`app_data_dir` 路径与 `calibre_converter_path`）；②`GET /api/v1/concepts/{id}` 的 `mentions[]` 扩展为可展示字段 `{id, span_id, block_id, document_id, section_id, section_path, match_start, match_end, exact_text, matched_term, mention_kind, verification_status}`（`span_id` 恒为 `null`，不物化 Span），来源为按概念名＋别名在所属 Work 的 ready 文档上即时候选扫描，不写 `concept_mentions` 表（延续 D26）；③`GET /api/v1/notes` 增加 `section_id` 过滤参数（按 Block 所属章节）；④新增 `/notes` 页面（EX5：按书／章节／类型／来源／状态筛选、编辑、归档、`source_stale` 分组、笔记「提升为记忆」），`/concepts` 扩展作品筛选与出现位置展开／跳转，`/memories` 扩展作品下拉、更细筛选与 JSON／Markdown 导出 UI（含 `include_history`）；⑤`scripts/export_data.py` 接真实导出服务，支持 `--format json|markdown`、`--include-history`、`--output`。详见 14.7、14.8、15.1、15.3.4、18.4 与附录 A.22（D122–D127）。
 
 **v1.20 变更（2026-12-24，M21 安装、文档与 UX 加固）**：①14.2 落定 `GET /api/v1/settings` 完整形状与 `PUT /api/v1/settings`：`GET` 新增 `calibre_converter_path`／`model_base_url`／`model_api_key_configured`／`embedding_base_url`／`embedding_api_key_configured`／`study_graph_enabled`／`data_sending_mode`／`data_sending`（16.5 五键，按 provider 配置只读推导 `local_only`／`cloud_enabled`，不引入强制开关）；`PUT` 请求体 `extra="forbid"`，可写 `calibre_converter_path`／`model_provider`／`model_name`／`model_base_url`／`model_api_key`／`embedding_provider`／`embedding_model`／`embedding_base_url`／`embedding_api_key`／`embedding_dim`，省略 = 不变、`null` = 删除本地覆盖回退 `.env`、空串 = 显式覆盖为空；响应与 `GET` 同形且密钥永不回显；非法字段/值 422 `INVALID_ARGUMENTS`；写入后立即生效（清缓存、刷新日志脱敏密钥、更新 ImportService／RunManager 持有的 settings）。②18.1 新增本地覆盖文件 `{APP_DATA_DIR}/settings.json`（0600、原子写、只存被覆盖键；优先级 init 参数 > 环境变量 > `.env` > 默认；损坏或未知键忽略并告警；不进 Git／导出／备份默认范围）。③15.1／15.2：新增 `/settings` 页与顶栏入口；`/runs/:runId` 作为 P0 简化 Trace 页（事件与工具轨迹）；状态栏显示数据发送模式并移除「检索在后续版本接入」旧文案。④15.6 补充：SSE 断开与轮询失败须显式提示并可重连，`failed` 终态提供重试，不永久停在「思考中」；15.7 索引降级状态与「重建索引」入口。详见 14.2、15.1、15.2、15.6、15.7、18.1 与附录 A.23（D128–D132）。
+
+**v1.21 变更（2026-12-30，N1.1 真实模型联调）**：不新增 API 字段、数据库迁移或前端类型，只补 `read_span` 工具层越界坐标语义与真实模型联调契约：①10.5 `read_span` 工具在调用 `evidence_service.read_span` 前预检坐标，`start`/`end` 不满足 `0 <= start < end <= len(block.text)` 时返回 `INVALID_ARGUMENTS`（`details` 带 `block_id`、`block_length`、`valid_range`），由 Loop 按既有 `INVALID_ARGUMENTS` 规则回填模型自我改参，不再直接终止 Run；`materialize_span`/`span_view` 的 `SPAN_INTEGRITY_ERROR` 契约不变（哈希不一致仍立即停止）；②9.6 停止条件表对应行同步；③新增 `scripts/smoke_real_model.py`（N1.1 冒烟：真实模型下 3 个 locate Run 走 `POST /study/runs` → SSE → 证据跳回，记录 latency / token / 错误码，密钥只从环境变量读取、不落盘）；④证据契约不变（Span 仍只由 `materialize_span` 写入、哈希仍每次重切校验）。
 
 **v1.6 变更（2026-12-14，M10）**：落定最小 Agent Loop 契约——9.5 改为确定性行为契约（模型请求 → 逐个工具执行 → Observation 回填，多调用串行）；9.6 改为停止条件表（连续失败熔断、每种检索策略最多换一次、`CONTEXT_REQUIRED` → `needs_user_input`、完整性错误立即停止）；9.2 补充历史回放形状（assistant 轮携带 `tool_calls`，Adapter 负责映射为厂商格式，D27）；新增 9.8 M10 结果契约 `AgentLoopResult`（`validated=False`，终态由 M11 推进）；初版 `locate` system prompt 落 `app/agent/prompts/zh/`。M10 只发事件、不推进 `study_runs` 状态机、不实现 HTTP/SSE 与结构化回答校验。决策记录见附录 A.10。
 
@@ -1589,7 +1591,7 @@ async def run_agent(request, model, tools, events, cancel_token):
 | 用户取消（模型调用前、模型等待期间、模型返回后、工具执行期间与工具批后都检查；2026-12-28 修订） | `status=cancelled` | M11 置 `cancelled` |
 | 工具返回 `CONTEXT_REQUIRED` | `status=needs_user_input`（直接 Loop）；图路径 `resolve_context` 无法确定时走 `ask_user` 中断（11.7） | 直接 Loop 置 `completed`（`final_payload.status=needs_user_input`）；图路径置 `awaiting_confirmation` |
 | 工具返回 `NO_EVIDENCE`（任何不可重试且非参数错误的搜索失败都视为“这一路已试尽”） | `status=needs_user_input` | 同上 |
-| 工具返回 `INVALID_ARGUMENTS`（2026-12-28 修订） | 不立即停止：`error.retryable` 仍为 `false`（服务端不自动重试相同参数），但 Loop 把 `details.errors` 随 Observation 回填模型自我改参；不加入检索“已试尽”集合；计入连续失败，连续达到 `AGENT_MAX_TOOL_FAILURES` 后转 `TOO_MANY_TOOL_FAILURES` | 自我纠正成功则继续；熔断则 M11 置 `failed` |
+| 工具返回 `INVALID_ARGUMENTS`（2026-12-28 修订；v1.21 起含 `read_span` 坐标越界） | 不立即停止：`error.retryable` 仍为 `false`（服务端不自动重试相同参数），但 Loop 把 `details.errors`（`read_span` 越界时为 `block_length`／`valid_range`）随 Observation 回填模型自我改参；不加入检索“已试尽”集合；计入连续失败，连续达到 `AGENT_MAX_TOOL_FAILURES` 后转 `TOO_MANY_TOOL_FAILURES` | 自我纠正成功则继续；熔断则 M11 置 `failed` |
 | 工具返回 `SPAN_INTEGRITY_ERROR` / `PERMISSION_DENIED` | `status=failed`，`error_code=该码` | M11 置 `failed` |
 | 工具返回 `CANCELLED` | `status=cancelled` | M11 置 `cancelled` |
 | 连续工具失败 ≥ `AGENT_MAX_TOOL_FAILURES` | `status=failed`，`error_code=TOO_MANY_TOOL_FAILURES` | M11 置 `failed` |
@@ -1804,6 +1806,12 @@ FTS 影子文本不得用于生成引文。
 - 两个输入同时给出且指向不同坐标 → `INVALID_ARGUMENTS`。
 - 坐标输入先经 `materialize_span`（8.2.2）校验并 get_or_create，再按同一规则返回；
   越界或哈希不一致 → `SPAN_INTEGRITY_ERROR`，`source_role` 与 Block 不一致 → `INVALID_ARGUMENTS`。
+- **工具层越界坐标（v1.21，2026-12-30）**：`read_span` 工具（`app/harness/tool_runtime.py`）在调用
+  `evidence_service.read_span` 之前先做坐标范围预检；`start`/`end` 不满足
+  `0 <= start < end <= len(block.text)` 时返回 `INVALID_ARGUMENTS`（`details` 带
+  `block_id`、`block_length`、`valid_range: [0, block_length]`），由 Loop 按既有
+  `INVALID_ARGUMENTS` 规则回填模型自我改参；不物化 Span、不改变 `materialize_span` 与
+  `span_view` 的 `SPAN_INTEGRITY_ERROR` 契约（原文被改动的哈希不一致仍是完整性错误并立即停止）。
 - `span_id` 不存在 → `SPAN_NOT_FOUND`；Span 所属 Block 缺失 → `SPAN_NOT_FOUND`。
 - 这是直接引文的主要来源。哈希校验失败返回 `SPAN_INTEGRITY_ERROR`，禁止降级为模型复述原文。
 - 工具不缓存 `exact_text`：每次读取都从 Block 原文现切，Block 被替换后旧 Span 会显式失败。
@@ -4721,3 +4729,12 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D130 | 本地覆盖文件 `{APP_DATA_DIR}/settings.json`：0600、原子写、只存被覆盖键；`get_settings()` 优先级为覆盖文件 > 环境变量 > `.env` > 默认值；损坏或未知键忽略并告警；文件在 `data/` 内，不进 Git、导出与备份默认范围；直接构造 `Settings(...)` 不读覆盖文件 | 让设置页更改跨重启生效；密钥必须留在本地私有文件且不进导出（18.4、D123） |
 | D131 | 新增 `/settings` 页面（隐私与数据去向五行、LLM／Embedding 表单、Calibre 路径与能力状态、索引状态与「重建索引」）与 `/runs/:runId` 简化 Trace 页（`GET /study/runs/{id}/trace` 合并事件 + 图节点事件区）；顶栏新增「设置」入口，状态栏显示数据发送模式并移除「检索在后续版本接入」旧文案；前端类型与 `payloads.snapshot.json` 同步录制 `settings` | spec 15.1／15.2、19.6 Day 25–26；`/runs/:runId` 为 P1，但「至少提供简化工具轨迹」是 P0 |
 | D132 | 15.6 补错误／重连／重试：SSE 断开且未终态显示降级提示与「重新连接」；轮询失败显示错误与「重试连接」；`failed` 终态提供「重试」（按 `run.request` 在同一会话新建 Run）；15.7 补索引降级展示与重建入口。验证：`tests/integration/test_m21_settings.py`、前端 `SettingsPage.test.tsx`、`RunTracePage.test.tsx` 与 StudyPanel／StudyPage／Library 回归 | 19.6 Day 26 DoD「任何网络／Provider 错误都不会让界面永久卡在思考中」；索引降级状态此前只在质量报告个别文案中出现 |
+
+### A.24 v1.21 N1.1 真实模型联调决策（2026-12-30）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D133 | `read_span` 工具在调用 `evidence_service.read_span` 前预检坐标：`start`/`end` 不满足 `0 <= start < end <= len(block.text)` 时返回 `INVALID_ARGUMENTS`（`details` 带 `block_id`、`block_length`、`valid_range: [0, block_length]`），按既有 `INVALID_ARGUMENTS` 规则回填模型改参；不物化 Span；`materialize_span`/`span_view` 的 `SPAN_INTEGRITY_ERROR` 语义不变（原文被改动的哈希不一致仍立即停止） | N1.1 真实模型联调发现：模型猜测 `read_span` 坐标时常把 `end` 写成超过块长的值，原实现走 `SPAN_INTEGRITY_ERROR` 直接终止 Run（3 次真实 locate 运行 2 次因此失败）；越界坐标是参数错误而非原文篡改，应与哈希不一致区分 |
+| D134 | 新增 `scripts/smoke_real_model.py`：真实模型下跑 3 个 locate Run（`POST /study/runs` → SSE → 证据跳回校验），记录每次 latency / token / 错误码，输出 JSON 到 `docs/eval_reports/n11_smoke_*.json`（不含密钥、不含原文全文）；密钥只从环境变量或 `--env-file` 指定的本地私有文件读取（不读 `.env` 主文件，避免离线测试被真实模型配置污染）；`--dry-run` 不调用模型只校验配置 | N1.1 验收「真实模型下 3 个 locate Run 成功；任何 Provider 错误不永久卡在思考中」；`.env` 写入真实 `MODEL_*` 会让 4 个离线测试（`test_health` / `test_study_api` / `test_m21_settings` / `test_m18_eval`）失败，故真实配置放独立 gitignored 文件（`.env.*.local`），离线测试保持不依赖真实模型 |
+| D135 | 冒烟脚本的 SSE 读取按 `sequence` 校验连续、`Last-Event-ID` 续传一次；断言终态 `completed`/`failed` 都有终态事件；结果记录每个 Run 的工具错误码分布（如 `INVALID_ARGUMENTS` 越界改参、`SPAN_INTEGRITY_ERROR`、`INDEX_NOT_READY`）与 `validated` 状态 | 记录真实模型下的失败模式（N1.1 知识准备：结构化输出失败模式、错误码） |
+
