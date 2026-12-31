@@ -43,4 +43,5 @@
     required_section_ids: [sec_2df152c9a6faaa73]
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
+  reference_answer: "“道隐于小成，言隐于荣华”属于《齐物论》（sec_2df152c9a6faaa73）。"
   human_notes: 人工标注：该段在《齐物论》（sec_2df152c9a6faaa73）；章节路径 context 必须正确。

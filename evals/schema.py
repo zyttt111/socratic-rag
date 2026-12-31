@@ -128,6 +128,8 @@ class GoldenCase(BaseModel):
     memory_setup: MemorySetup | None = None
     query: str = Field(min_length=1)
     expected: ExpectedEvidence
+    # N1.4（v1.23）：人工参考答案，供 answer_correctness judge 使用；缺省时该指标 not_run。
+    reference_answer: str | None = None
     human_notes: str = Field(min_length=1)
 
     @model_validator(mode="after")

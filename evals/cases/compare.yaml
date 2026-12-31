@@ -13,6 +13,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4, sec_2df152c9a6faaa73]
     source_roles: [primary_text]
     required_author_keys: [plato, "庄周"]
+  reference_answer: "柏拉图以洞穴寓言写感官世界只见“shadows of the images”；庄子以人籁、地籁、天籁层层推进，写感官所闻的局限。"
   human_notes: 人工标注：两边各有原文证据（柏拉图“shadows of the images”、庄子三籁），综合必须引用两作者已收集 Span。
 
 - id: compare_002

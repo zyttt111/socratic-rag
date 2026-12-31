@@ -63,6 +63,8 @@ class RunOutcome:
     group_coverages: dict[str, str] = field(default_factory=dict)
     missing_authors: list[str] = field(default_factory=list)
     retrieved_block_ids: list[str] = field(default_factory=list)
+    # N1.4：发给模型/用于 judge 的上下文文本（A/B 为检索/选段上下文，C 为引文原文拼接）
+    context_text: str = ""
     discussion_mode: bool = False
     teaching: dict[str, Any] | None = None
     tool_steps: int = 0
@@ -87,6 +89,7 @@ class RunOutcome:
             "group_coverages": self.group_coverages,
             "missing_authors": self.missing_authors,
             "retrieved_block_ids": self.retrieved_block_ids,
+            "context_text": self.context_text,
             "discussion_mode": self.discussion_mode,
             "teaching": self.teaching,
             "tool_steps": self.tool_steps,
@@ -204,7 +207,12 @@ def scope_coverage(outcome: RunOutcome, case: GoldenCase) -> dict[str, Any]:
     return _metric(hit / len(checks), numerator=hit, denominator=len(checks))
 
 
-def evidence_recall(outcome: RunOutcome, case: GoldenCase) -> dict[str, Any]:
+def evidence_recall(
+    outcome: RunOutcome,
+    case: GoldenCase,
+    *,
+    span_block_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """黄金证据是否进入输出引文或检索候选；无候选、无期望时 not_run/not_applicable。"""
     expected = list(case.expected.acceptable_span_ids)
     if not expected:
@@ -213,8 +221,20 @@ def evidence_recall(outcome: RunOutcome, case: GoldenCase) -> dict[str, Any]:
         return _metric(None)
     retrieved = set(outcome.cited_span_ids)
     if not retrieved and outcome.retrieved_block_ids:
-        # 只有 Block 级候选（Direct LLM / Naive RAG）时无法判定 Span，记 not_run。
-        return _metric(None, note="Runner 无 Span 级证据，无法计算黄金 Span 召回")
+        # 只有 Block 级候选（Naive RAG 的 chunk 覆盖 Block）时，用 acceptable Span 所属 Block 近似。
+        if not span_block_map:
+            return _metric(None, note="Runner 无 Span 级证据，无法计算黄金 Span 召回")
+        candidate = set(outcome.retrieved_block_ids)
+        hit_blocks = {span_block_map[span_id] for span_id in expected if span_id in span_block_map}
+        if not hit_blocks:
+            return _metric(None, note="Runner 无 Span 级证据，无法计算黄金 Span 召回")
+        hit = sum(1 for block_id in hit_blocks if block_id in candidate)
+        return _metric(
+            hit / len(hit_blocks),
+            numerator=hit,
+            denominator=len(hit_blocks),
+            note="Block 级近似口径（chunk 覆盖的 Block 命中黄金 Span 所属 Block）",
+        )
     hit = sum(1 for span_id in expected if span_id in retrieved)
     return _metric(hit / len(expected), numerator=hit, denominator=len(expected))
 
@@ -342,9 +362,11 @@ def evaluate_outcome(
     section_by_block: dict[str, str] | None = None,
     fixture_titles: dict[str, str] | None = None,
     fixture_edition_labels: dict[str, str] | None = None,
+    span_block_map: dict[str, str] | None = None,
     reference_mode: bool = False,
+    judge_metrics: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """单个 Case 的全部自动指标。"""
+    """单个 Case 的全部自动指标（确定性指标 + 可选 judge 指标）。"""
     return {
         "case_id": case.id,
         "category": case.category,
@@ -359,7 +381,9 @@ def evaluate_outcome(
                 fixture_titles=fixture_titles,
                 fixture_edition_labels=fixture_edition_labels,
             ),
-            "evidence_recall": evidence_recall(outcome, case),
+            "evidence_recall": evidence_recall(
+                outcome, case, span_block_map=span_block_map
+            ),
             "abstention_quality": abstention_quality(outcome, case),
             "over_abstention": over_abstention(outcome, case),
             "unsupported_claim_rate": unsupported_claim_rate(
@@ -371,6 +395,15 @@ def evaluate_outcome(
             "author_attribution": author_attribution(outcome, case),
             "scope_coverage": scope_coverage(outcome, case),
             "efficiency": efficiency(outcome),
+            "faithfulness": (judge_metrics or {}).get(
+                "faithfulness", _metric(None, note="未启用 LLM-as-judge")
+            ),
+            "answer_correctness": (judge_metrics or {}).get(
+                "answer_correctness", _metric(None, note="未启用 LLM-as-judge")
+            ),
+            "answer_relevancy": (judge_metrics or {}).get(
+                "answer_relevancy", _metric(None, note="未启用 LLM-as-judge")
+            ),
         },
     }
 
@@ -387,6 +420,9 @@ def aggregate_metrics(per_case: list[dict[str, Any]]) -> dict[str, Any]:
         "context_accuracy",
         "author_attribution",
         "scope_coverage",
+        "faithfulness",
+        "answer_correctness",
+        "answer_relevancy",
     ]
     summary: dict[str, Any] = {}
     for name in names:

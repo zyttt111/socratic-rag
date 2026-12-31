@@ -48,6 +48,7 @@
     required_section_ids: [sec_88aaae7e72f1b7c3]
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
+  reference_answer: "当前段 blk_595dfd3c25417cef 写鲲化为鹏；下一段“鹏之背，不知其几千里也；怒而飞，其翼若垂天之云”展开鹏的形体与飞翔，是鲲→鹏的延续。"
   human_notes: 人工标注：blk_595dfd3c25417cef → blk_303883617e67b447 是鲲→鹏的展开；当前段（鲲/鹏）不应被邻段截断。
 
 - id: close_read_005

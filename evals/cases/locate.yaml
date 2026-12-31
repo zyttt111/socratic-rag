@@ -11,6 +11,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "对应 Book VII. The Allegory of the Cave 中 blk_d9a92764d4daee03 的 “the truth would be literally nothing but the shadows of the images.”"
   human_notes: 人工标注：blk_d9a92764d4daee03 的“shadows of the images”是“真理即影像之影”的出处；Section 为 Book VII. The Allegory of the Cave。
 
 - id: locate_002
@@ -24,6 +25,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "洞穴寓言把囚徒描述为住在 “an underground den”（地下的洞穴）里，洞口朝向光（blk_23634dd3216292e7）。"
   human_notes: 人工标注：blk_23634dd3216292e7 “human beings living in an underground den”直接给出洞穴/地穴。
 
 - id: locate_003
@@ -37,6 +39,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "囚徒从童年起就被锁住，腿和脖子被锁链束缚（“legs and necks chained”），不能移动也不能转头（blk_3d152cc2c1b7ae62）。"
   human_notes: 人工标注：blk_3d152cc2c1b7ae62 “legs and necks chained”描述束缚。
 
 - id: locate_004
@@ -50,6 +53,7 @@
     required_section_ids: [sec_22d8d8d1dc79ea82]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "“the light of the fire is the sun” 出现在 Book VII. The Idea of the Good 一节（blk_f559ddd11d80a2c1）。"
   human_notes: 人工标注：blk_f559ddd11d80a2c1 “the light of the fire is the sun”位于 Book VII. The Idea of the Good。
 
 - id: locate_005
@@ -63,6 +67,7 @@
     required_section_ids: [sec_88aaae7e72f1b7c3]
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
+  reference_answer: "《逍遥游》开篇 blk_595dfd3c25417cef：“北冥有鱼，其名为鲲。鲲之大，不知其几千里也。化而为鸟，其名为鹏。”"
   human_notes: 人工标注：《逍遥游》blk_595dfd3c25417cef 首句；中文精确检索需 ≥2 字。
 
 - id: locate_006
@@ -76,6 +81,7 @@
     required_section_ids: [sec_2df152c9a6faaa73]
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
+  reference_answer: "《齐物论》blk_c1d43c08d4f1fac4：“今者吾丧我，汝知之乎？女闻人籁而未闻地籁，女闻地籁而未闻天籁夫！”"
   human_notes: 人工标注：blk_c1d43c08d4f1fac4 “今者吾丧我，汝知之乎？”是齐物论的核心句。
 
 - id: locate_007
@@ -89,4 +95,5 @@
     required_section_ids: [sec_88aaae7e72f1b7c3]
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
+  reference_answer: "《逍遥游》blk_0cde2e2e871d2735 末尾：“南冥者，天池也。”"
   human_notes: 人工标注：blk_0cde2e2e871d2735 末尾“南冥者，天池也”。

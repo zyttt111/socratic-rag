@@ -1,7 +1,7 @@
 """M18 三组评测 Runner（DEVELOPMENT_SPEC 17.5、17.8.3，v1.17）。
 
 - Baseline A `direct_llm`：问题 + 孤立选段，无工具；
-- Baseline B `naive_rag`：固定 Block 序列（无检索、无邻段扩展）直接拼接上下文；
+- Baseline B `naive_rag`：固定字符切块 + 向量 top-k + 拼上下文直接生成（N1.3，v1.23）；
 - System C `full_system`：走现有 Study 服务全流程（真实工具、证据门禁、最终校验、引文渲染）。
 
 三者共享 `RunOutcome`（`evals.metrics`），由 `run_eval.py` 统一计分。
@@ -41,6 +41,8 @@ class CaseRunContext:
     # citation_validity 用的 Fixture 作品名与 edition_label（来自真实解析/落库）
     fixture_titles: dict[str, str] = field(default_factory=dict)
     fixture_edition_labels: dict[str, str] = field(default_factory=dict)
+    # N1.4：span_id -> block_id（evidence_recall 的 Block 级近似口径用）
+    span_block_by_span: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -129,11 +131,12 @@ async def run_direct_llm(
     """Baseline A：不给工具、不做检索，只给问题与孤立选段。"""
     outcome = RunOutcome(runner="direct_llm", case_id=case.id)
     client: Any = _scripted_for(case) if framework_only else gateway
+    excerpt = _excerpt_for(case, ctx)
     try:
         text, latency, usage, calls = await _ask_simple(
             client,
             question=case.query,
-            excerpt=_excerpt_for(case, ctx),
+            excerpt=excerpt,
             system="你是哲学学习助手。请直接回答问题，不要编造原文。",
         )
     except GatewayError as exc:
@@ -143,6 +146,7 @@ async def run_direct_llm(
     outcome.status = "framework_only" if framework_only else "ok"
     outcome.answer_status = "answered" if text else "insufficient_evidence"
     outcome.text = text
+    outcome.context_text = excerpt
     outcome.model_calls = calls
     outcome.latency_ms = latency
     outcome.usage = usage
@@ -150,25 +154,128 @@ async def run_direct_llm(
 
 
 # ---------------------------------------------------------------------------
-# Baseline B：Naive RAG
+# Baseline B：Naive RAG（N1.3，v1.23：固定切块 + 向量 top-k）
 # ---------------------------------------------------------------------------
 
+NAIVE_CHUNK_CHARS = 400  # 固定字符数切块，不按语义/段落边界切分
+NAIVE_TOP_K = 4  # 向量检索取回的 chunk 数
+NAIVE_CONTEXT_MAX_CHARS = 6000
 
-def _naive_context(case: GoldenCase, ctx: CaseRunContext) -> tuple[str, list[str]]:
-    """目标书库全部 Block 按阅读顺序拼接（固定大小截断，不检索、不按语义切分）。"""
-    books = (
+
+@dataclass(frozen=True)
+class NaiveChunk:
+    """Naive RAG 的固定大小 Chunk：文本 + 覆盖到的 Block ID（按字符区间顺序）。"""
+
+    chunk_id: str
+    document_id: str
+    text: str
+    block_ids: tuple[str, ...]
+
+
+def _naive_books(case: GoldenCase) -> list[str]:
+    return (
         list(case.scope.fixture_books)
         if case.scope is not None and case.scope.fixture_books
         else [case.fixture_book]
     )
-    texts: list[str] = []
-    block_ids: list[str] = []
-    for book in books:
-        for block_id, text in (ctx.block_text_by_book.get(book) or {}).items():
-            if text:
-                texts.append(text)
-                block_ids.append(block_id)
-    return "\n\n".join(texts)[:6000], block_ids
+
+
+def _naive_chunks(
+    case: GoldenCase, ctx: CaseRunContext, *, chunk_chars: int = NAIVE_CHUNK_CHARS
+) -> list[NaiveChunk]:
+    """把目标书库全部 Block 文本拼成一条流，按固定字符数切片（不按段落/语义边界）。
+
+    与 System C 的「按 Block/章节/邻段」不同，这是真正的朴素做法：切块会跨 Block 边界，
+    块内不保留章节结构；每个 chunk 记录它覆盖到的 Block ID（区间相交即算覆盖）。
+    """
+    chunks: list[NaiveChunk] = []
+    for book in _naive_books(case):
+        blocks = ctx.block_text_by_book.get(book) or {}
+        if not blocks:
+            continue
+        document_id = ctx.document_id_by_book.get(book, "")
+        text_parts: list[str] = []
+        spans: list[tuple[int, int, str]] = []  # (start, end, block_id) 在拼接文本中的坐标
+        cursor = 0
+        for block_id, text in blocks.items():
+            if not text:
+                continue
+            start = cursor
+            text_parts.append(text)
+            cursor += len(text)
+            spans.append((start, cursor, block_id))
+            text_parts.append("\n\n")
+            cursor += 2
+        stream = "".join(text_parts)
+        index = 0
+        for start in range(0, len(stream), chunk_chars):
+            end = min(start + chunk_chars, len(stream))
+            piece = stream[start:end]
+            if not piece.strip():
+                continue
+            covered = tuple(
+                block_id
+                for block_start, block_end, block_id in spans
+                if block_start < end and block_end > start
+            )
+            chunks.append(
+                NaiveChunk(
+                    chunk_id=f"chunk_{index}",
+                    document_id=document_id,
+                    text=piece,
+                    block_ids=covered,
+                )
+            )
+            index += 1
+    return chunks
+
+
+def _naive_provider(settings: Settings | None = None) -> Any:  # noqa: ANN401
+    """Naive RAG 的向量化 Provider：配置了真实 Embedding 用真实端点，否则用 Fake（离线/自检）。"""
+    from app.retrieval import embeddings as embedding_module
+
+    provider = embedding_module.create_embedding_provider(settings)
+    if provider is not None:
+        return provider
+    return embedding_module.FakeEmbeddingProvider(dim=16)
+
+
+def _naive_rank_chunks(
+    query: str, chunks: list[NaiveChunk], provider: Any, *, top_k: int = NAIVE_TOP_K
+) -> list[tuple[NaiveChunk, float]]:  # noqa: ANN401
+    """向量 top-k：query 与每个 chunk 各自 embedding，按余弦相似度排序。
+
+    Provider 调用失败（真实端点不可用）时显式抛 `EmbeddingError`，由 Runner 记 error，
+    不静默退回关键词匹配冒充向量检索。
+    """
+    import numpy as np
+
+    if not chunks:
+        return []
+    vectors = provider.embed([chunk.text for chunk in chunks] + [query])
+    chunk_vectors = np.asarray(vectors[:-1], dtype=np.float32)
+    query_vector = np.asarray(vectors[-1], dtype=np.float32)
+    norms = np.linalg.norm(chunk_vectors, axis=1, keepdims=True)
+    norms[norms == 0.0] = 1.0
+    query_norm = float(np.linalg.norm(query_vector)) or 1.0
+    scores = (chunk_vectors / norms) @ (query_vector / query_norm)
+    order = np.argsort(-scores)[:top_k]
+    return [(chunks[int(i)], float(scores[int(i)])) for i in order]
+
+
+def _naive_context(
+    case: GoldenCase,
+    ctx: CaseRunContext,
+    provider: Any,  # noqa: ANN401
+    *,
+    top_k: int = NAIVE_TOP_K,
+    chunk_chars: int = NAIVE_CHUNK_CHARS,
+) -> tuple[str, list[NaiveChunk]]:
+    """固定切块 → 向量 top-k → 拼接上下文（保持 top-k 排名顺序）。"""
+    chunks = _naive_chunks(case, ctx, chunk_chars=chunk_chars)
+    ranked = _naive_rank_chunks(case.query, chunks, provider, top_k=top_k)
+    context = "\n\n---\n\n".join(chunk.text for chunk, _ in ranked)[:NAIVE_CONTEXT_MAX_CHARS]
+    return context, [chunk for chunk, _ in ranked]
 
 
 async def run_naive_rag(
@@ -177,12 +284,23 @@ async def run_naive_rag(
     gateway: ModelGateway,
     *,
     framework_only: bool = False,
+    settings: Settings | None = None,
 ) -> RunOutcome:
-    """Baseline B：固定 Block 上下文 + 直接生成；不产生 Span 引文。"""
+    """Baseline B：固定切块 + 向量 top-k + 直接生成；不产生 Span 引文。"""
+    from app.retrieval.embeddings import EmbeddingError
+
     outcome = RunOutcome(runner="naive_rag", case_id=case.id)
     client: Any = _scripted_for(case) if framework_only else gateway
-    context, block_ids = _naive_context(case, ctx)
-    outcome.retrieved_block_ids = list(block_ids)
+    provider = _naive_provider(settings)
+    try:
+        context, chunks = _naive_context(case, ctx, provider)
+    except EmbeddingError as exc:
+        outcome.status = "error"
+        outcome.error = f"{exc.code}: {exc.message}"
+        return outcome
+    outcome.retrieved_block_ids = [
+        block_id for chunk in chunks for block_id in chunk.block_ids
+    ]
     try:
         text, latency, usage, calls = await _ask_simple(
             client,
@@ -197,6 +315,7 @@ async def run_naive_rag(
     outcome.status = "framework_only" if framework_only else "ok"
     outcome.answer_status = "answered" if text else "insufficient_evidence"
     outcome.text = text
+    outcome.context_text = context
     outcome.model_calls = calls
     outcome.latency_ms = latency
     outcome.usage = usage
@@ -391,6 +510,9 @@ async def run_full_system(
     outcome.text = str(content.get("text") or final_payload.get("text") or "")
     citations = list(final_payload.get("citations") or [])
     outcome.citations = citations
+    outcome.context_text = "\n\n".join(
+        str(c.get("exact_text") or "") for c in citations if c.get("exact_text")
+    )
     outcome.cited_span_ids = [
         str(c.get("span_id")) for c in citations if c.get("span_id")
     ]
@@ -425,6 +547,7 @@ async def run_full_system(
 
 __all__ = [
     "CaseRunContext",
+    "NaiveChunk",
     "RunnerConfig",
     "ScriptedGateway",
     "run_direct_llm",

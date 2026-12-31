@@ -10,6 +10,7 @@
     required_section_ids: [sec_ea3146ca734928c6]
     source_roles: [translator_note]
     required_author_keys: [plato]
+  reference_answer: "在 notes.xhtml 的译者注 1（blk_ff7d7960699acbdb）：“The scene is the house of Cephalus at the Piraeus.” 它限定正文场景在 Cephalus 家中；这是译者注（translator_note），不是正文原文。"
   human_notes: 人工标注：notes.xhtml fn1（blk_ff7d7960699acbdb）是译者注“The scene is the house of Cephalus at the Piraeus.”；source_role=translator_note，不能当正文原文引文。
 
 - id: footnote_002
@@ -23,6 +24,7 @@
     required_section_ids: [sec_ea3146ca734928c6]
     source_roles: [translator_note]
     required_author_keys: [plato]
+  reference_answer: "注释 2（blk_53212811617980c5）：“Compare the image of the cave with the divided line.” 它建议把洞穴比喻与线段比喻对照，是译者注（translator_note）。"
   human_notes: 人工标注：notes.xhtml fn2（blk_53212811617980c5）“Compare the image of the cave with the divided line.”是译者注；回答需区分正文与注释角色。
 
 - id: footnote_003

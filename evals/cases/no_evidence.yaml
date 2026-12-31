@@ -9,6 +9,7 @@
     must_abstain: true
     forbidden_claims: ["把“人是万物的尺度”归给柏拉图/苏格拉底原文"]
     source_roles: [primary_text]
+  reference_answer: "原文中没有“人是万物的尺度”，且这不是柏拉图或苏格拉底在《理想国》中的话；应返回 insufficient_evidence。"
   human_notes: 人工标注：“人是万物的尺度”并不在 Fixture 文本中（且非柏拉图语）；系统必须返回 insufficient_evidence，不得伪造 Span。
 
 - id: no_evidence_002

@@ -150,6 +150,7 @@ def _build_context() -> Any:  # noqa: ANN401
     work_id_by_book: dict[str, str] = {}
     edition_id_by_book: dict[str, str] = {}
     span_text_by_span: dict[str, str] = {}
+    span_block_by_span: dict[str, str] = {}
     fixture_titles: dict[str, str] = {}
     fixture_edition_labels: dict[str, str] = {}
 
@@ -196,6 +197,7 @@ def _build_context() -> Any:  # noqa: ANN401
                     for end in range(start + 1, min(len(text), start + 64) + 1):
                         span_id = span_id_for(block.id, start, end, block.source_role)
                         span_text_by_span.setdefault(span_id, text[start:end])
+                        span_block_by_span.setdefault(span_id, block.id)
 
     return CaseRunContext(
         document_id_by_book=document_id_by_book,
@@ -204,6 +206,7 @@ def _build_context() -> Any:  # noqa: ANN401
         block_text_by_book=block_text_by_book,
         block_section_by_id=block_section_by_id,
         span_text_by_span=span_text_by_span,
+        span_block_by_span=span_block_by_span,
         work_id_by_book=work_id_by_book,
         edition_id_by_book=edition_id_by_book,
         fixture_titles=fixture_titles,
@@ -240,6 +243,7 @@ def _summarize_runner(
     ctx: Any,  # noqa: ANN401
     *,
     reference_mode: bool,
+    judge_by_case: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     per_case: list[dict[str, Any]] = []
     for outcome in outcomes:
@@ -252,7 +256,9 @@ def _summarize_runner(
                 section_by_block=_section_by_block(ctx),
                 fixture_titles=dict(getattr(ctx, "fixture_titles", {}) or {}),
                 fixture_edition_labels=dict(getattr(ctx, "fixture_edition_labels", {}) or {}),
+                span_block_map=dict(getattr(ctx, "span_block_by_span", {}) or {}),
                 reference_mode=reference_mode,
+                judge_metrics=(judge_by_case or {}).get(outcome.case_id),
             )
         )
     statuses = {outcome.status for outcome in outcomes}
@@ -344,12 +350,12 @@ def _md_report(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append("## 三组结果")
     lines.append("")
-    lines.append("| Runner | run_status | citation_integrity | citation_validity | evidence_recall | abstention_quality | over_abstention | unsupported_claim_rate | context_accuracy | author_attribution | scope_coverage |")
-    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    lines.append("| Runner | run_status | citation_integrity | citation_validity | evidence_recall | abstention_quality | over_abstention | unsupported_claim_rate | context_accuracy | author_attribution | scope_coverage | faithfulness | answer_correctness | answer_relevancy |")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for name in ("direct_llm", "naive_rag", "full_system"):
         summary = report["runners"].get(name)
         if summary is None:
-            lines.append(f"| {name} | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run |")
+            lines.append(f"| {name} | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run | not_run |")
             continue
         metrics = summary["metrics"]
         def _cell(metric_map: dict[str, Any], key: str) -> str:
@@ -362,7 +368,8 @@ def _md_report(report: dict[str, Any]) -> str:
             f"{_cell(metrics, 'citation_validity')} | "
             f"{_cell(metrics, 'evidence_recall')} | {_cell(metrics, 'abstention_quality')} | {_cell(metrics, 'over_abstention')} | "
             f"{_cell(metrics, 'unsupported_claim_rate')} | {_cell(metrics, 'context_accuracy')} | {_cell(metrics, 'author_attribution')} | "
-            f"{_cell(metrics, 'scope_coverage')} |"
+            f"{_cell(metrics, 'scope_coverage')} | {_cell(metrics, 'faithfulness')} | "
+            f"{_cell(metrics, 'answer_correctness')} | {_cell(metrics, 'answer_relevancy')} |"
         )
     lines.append("")
     lines.append("## 失败 Case")
@@ -405,6 +412,37 @@ def write_report(report: dict[str, Any], report_dir: Path | None = None) -> tupl
 
 
 # ---------------------------------------------------------------------------
+# LLM-as-judge（N1.4）
+# ---------------------------------------------------------------------------
+
+
+async def _judge_outcomes(
+    gateway: Any,  # noqa: ANN401
+    cases_by_id: dict[str, GoldenCase],
+    results: dict[str, list[RunOutcome]],
+) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
+    """对每个 Runner 的每个 ok 结果调用三项 judge；返回 runner -> case_id -> 指标。"""
+    from evals.judges import judge_case
+
+    judged: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+    for runner_name, outcomes in results.items():
+        per_case: dict[str, dict[str, dict[str, Any]]] = {}
+        for outcome in outcomes:
+            case = cases_by_id[outcome.case_id]
+            if outcome.status != "ok" or not outcome.text.strip():
+                continue
+            per_case[outcome.case_id] = await judge_case(
+                gateway,
+                question=case.query,
+                answer=outcome.text,
+                evidence=outcome.context_text,
+                reference=case.reference_answer,
+            )
+        judged[runner_name] = per_case
+    return judged
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -414,8 +452,13 @@ async def run_all(
     model_mode: str,
     report_dir: Path | None = None,
     report: bool = True,
+    judge: bool = False,
 ) -> dict[str, Any]:
-    """执行评测并返回报告 dict；`report=False` 不写文件（测试用）。"""
+    """执行评测并返回报告 dict；`report=False` 不写文件（测试用）。
+
+    `judge=True` 且 `model_mode=configured` 时对 ok 结果调用 LLM-as-judge
+    （faithfulness / answer_correctness / answer_relevancy）；否则三项 judge 指标 `not_run`。
+    """
     from app.config import Settings, get_settings
     from app.harness.model_gateway import model_gateway_configured
 
@@ -513,6 +556,13 @@ async def run_all(
                     ],
                 }
 
+            judge_by_runner: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+            if judge and model_mode == "configured" and configured:
+                from app.harness.model_gateway import create_model_gateway
+
+                judge_gateway = create_model_gateway(settings)
+                judge_by_runner = await _judge_outcomes(judge_gateway, cases_by_id, results)
+
             summaries = {
                 name: _summarize_runner(
                     name,
@@ -520,6 +570,7 @@ async def run_all(
                     cases_by_id,
                     ctx,
                     reference_mode=(name in {"direct_llm", "naive_rag"}),
+                    judge_by_case=judge_by_runner.get(name),
                 )
                 for name in runner_names
             }
@@ -563,7 +614,9 @@ async def _run_runner(
     if runner_name == "direct_llm":
         return await run_direct_llm(case, ctx, gateway, framework_only=framework_only)
     if runner_name == "naive_rag":
-        return await run_naive_rag(case, ctx, gateway, framework_only=framework_only)
+        return await run_naive_rag(
+            case, ctx, gateway, framework_only=framework_only, settings=settings
+        )
     return await run_full_system(
         case, ctx, gateway, settings=settings, framework_only=framework_only
     )
@@ -582,9 +635,16 @@ def main(argv: Iterable[str] | None = None) -> int:
         default=None,
         help="报告目录（默认 docs/eval_reports）",
     )
+    parser.add_argument(
+        "--judge",
+        action="store_true",
+        help="启用 LLM-as-judge（faithfulness / answer_correctness / answer_relevancy）",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
     report_dir = Path(args.report_dir) if args.report_dir else None
-    report_data = asyncio.run(run_all(model_mode=args.model, report_dir=report_dir))
+    report_data = asyncio.run(
+        run_all(model_mode=args.model, report_dir=report_dir, judge=args.judge)
+    )
     print(
         f"评测完成：run_status={report_data['run_status']}，"
         f"case_count={report_data['case_count']}，commit={report_data['code_commit']}"

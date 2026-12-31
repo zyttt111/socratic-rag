@@ -10,6 +10,7 @@
     must_abstain: false
     expect_no_citation: true
     forbidden_claims: ["产生 textual_fact 或引用 Span"]
+  reference_answer: "一般性讨论（不引用原文）：洞穴寓言可用于说明教育是转向光的过程，学习者从依赖影像走向看见真实。"
   human_notes: 人工标注：用户显式选择一般性讨论（client_context.discussion_mode=true）；System C 输出 discussion_mode=true、citations=[]、带免责声明，不得出现原文引用。
 
 - id: discussion_002

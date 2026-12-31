@@ -11,6 +11,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "已确认的学习记忆：洞穴寓言区分可见世界与理念世界，囚徒只见影子；作为辅助上下文，仍须以原文证据为准。"
   human_notes: 人工标注：预置一条已批准 active 概念卡（scope_work_id=该 Work）；新会话应召回该记忆并作为辅助上下文，但不能替代证据门禁。
 
 - id: memory_002

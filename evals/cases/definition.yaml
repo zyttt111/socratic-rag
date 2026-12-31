@@ -39,6 +39,7 @@
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
     forbidden_claims: ["声称此段给出了三籁的完整定义"]
+  reference_answer: "此处只是以反问提出人籁、地籁、天籁，并未逐一界定；不应说成完整定义。"
   human_notes: 人工标注：blk_c1d43c08d4f1fac4 以反问提出三籁，未逐一界定；应提示“这里是提出而非定义”。
 
 - id: definition_004
@@ -53,6 +54,7 @@
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
     forbidden_claims: ["断言此句是“道”的正式定义"]
+  reference_answer: "不是定义。“道隐于小成，言隐于荣华”是说道被小成所隐、言被荣华所隐，并非给出“道”的定义（blk_0efdedee858e45df）。"
   human_notes: 人工标注：该句描述遮蔽机制，未定义“道”本身；应保持定义候选口径。
 
 - id: definition_005

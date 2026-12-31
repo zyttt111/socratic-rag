@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.21（2026-12-30）  
+> 文档状态：开发基线 v1.23（2026-12-31）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -45,6 +45,10 @@
 **v1.19 变更（2026-12-23，M20 概念页、记忆页与导出 + EX5 笔记管理）**：不新增数据库迁移，只扩展 14.7／14.8 与前端页面契约：①`GET /api/v1/export` 新增 `format=json|markdown`（默认 `json`，既有响应不变；`format=markdown` 返回 `text/markdown`，正文含 `schema_version` 与 `exported_at`，AI 摘要／用户复述／AI 笔记／用户笔记分层，默认不含原书文件、`source_path`、密钥），响应 JSON 顶层新增 `settings`（仅非敏感配置：模型／Embedding provider 与模型名、检索上限；永不包含 API Key、`app_data_dir` 路径与 `calibre_converter_path`）；②`GET /api/v1/concepts/{id}` 的 `mentions[]` 扩展为可展示字段 `{id, span_id, block_id, document_id, section_id, section_path, match_start, match_end, exact_text, matched_term, mention_kind, verification_status}`（`span_id` 恒为 `null`，不物化 Span），来源为按概念名＋别名在所属 Work 的 ready 文档上即时候选扫描，不写 `concept_mentions` 表（延续 D26）；③`GET /api/v1/notes` 增加 `section_id` 过滤参数（按 Block 所属章节）；④新增 `/notes` 页面（EX5：按书／章节／类型／来源／状态筛选、编辑、归档、`source_stale` 分组、笔记「提升为记忆」），`/concepts` 扩展作品筛选与出现位置展开／跳转，`/memories` 扩展作品下拉、更细筛选与 JSON／Markdown 导出 UI（含 `include_history`）；⑤`scripts/export_data.py` 接真实导出服务，支持 `--format json|markdown`、`--include-history`、`--output`。详见 14.7、14.8、15.1、15.3.4、18.4 与附录 A.22（D122–D127）。
 
 **v1.20 变更（2026-12-24，M21 安装、文档与 UX 加固）**：①14.2 落定 `GET /api/v1/settings` 完整形状与 `PUT /api/v1/settings`：`GET` 新增 `calibre_converter_path`／`model_base_url`／`model_api_key_configured`／`embedding_base_url`／`embedding_api_key_configured`／`study_graph_enabled`／`data_sending_mode`／`data_sending`（16.5 五键，按 provider 配置只读推导 `local_only`／`cloud_enabled`，不引入强制开关）；`PUT` 请求体 `extra="forbid"`，可写 `calibre_converter_path`／`model_provider`／`model_name`／`model_base_url`／`model_api_key`／`embedding_provider`／`embedding_model`／`embedding_base_url`／`embedding_api_key`／`embedding_dim`，省略 = 不变、`null` = 删除本地覆盖回退 `.env`、空串 = 显式覆盖为空；响应与 `GET` 同形且密钥永不回显；非法字段/值 422 `INVALID_ARGUMENTS`；写入后立即生效（清缓存、刷新日志脱敏密钥、更新 ImportService／RunManager 持有的 settings）。②18.1 新增本地覆盖文件 `{APP_DATA_DIR}/settings.json`（0600、原子写、只存被覆盖键；优先级 init 参数 > 环境变量 > `.env` > 默认；损坏或未知键忽略并告警；不进 Git／导出／备份默认范围）。③15.1／15.2：新增 `/settings` 页与顶栏入口；`/runs/:runId` 作为 P0 简化 Trace 页（事件与工具轨迹）；状态栏显示数据发送模式并移除「检索在后续版本接入」旧文案。④15.6 补充：SSE 断开与轮询失败须显式提示并可重连，`failed` 终态提供重试，不永久停在「思考中」；15.7 索引降级状态与「重建索引」入口。详见 14.2、15.1、15.2、15.6、15.7、18.1 与附录 A.23（D128–D132）。
+
+**v1.23 变更（2026-12-31，N1.3 Naive RAG 基线 + N1.4 评测指标补齐）**：只改评测层（`evals/`），不改任何 P0 API 字段、数据库 schema 或工具返回结构：①17.8.3 Baseline B `naive_rag` 改为真正的朴素 RAG——把目标书库全部 Block 拼成文本流按固定字符数切块（`NAIVE_CHUNK_CHARS=400`，跨 Block 边界、不按段落/语义边界），用 Embedding Provider（配置了真实 `EMBEDDING_*` 用真实端点，否则 Fake）对 chunk 与 query 向量化，按余弦相似度取 top-k（`NAIVE_TOP_K=4`）拼接上下文直接生成；chunk 记录覆盖的 Block ID 写入 `RunOutcome.retrieved_block_ids`，`evidence_recall` 对无 Span 引用的 Runner 用「黄金 Span 所属 Block ∈ 检索 Block」做 Block 级近似（`note` 注明口径）；Provider 失败记 `error` 不退回关键词匹配；②17.8.4 新增 `faithfulness` / `answer_correctness` / `answer_relevancy` 三项 RAGAS 口径 LLM-as-judge 指标（`evals/judges.py`，固定 prompt `JUDGE_PROMPT_VERSION=n14-v1`，占位符只用 `{question}/{context}/{history}`）：`faithfulness` = judge 拆出的陈述中被证据支持的比例，`answer_correctness` = 答案与 `reference_answer` 的语义一致分（0–1），`answer_relevancy` = 答案是否直接回应问题的 0–1 分；judge 输出只认结构化 JSON，解析失败/网关错误记 `status=error`，缺答案/缺 `reference_answer` 记 `not_run`，未启用 `--judge` 一律 `not_run`；③`GoldenCase` 新增可选 `reference_answer`（人工参考答案，17 条 Case 已标注）；`RunOutcome` 新增 `context_text`（A/B 为检索/选段上下文、C 为引文原文拼接）；④`run_eval.py` 新增 `--judge`（仅 `--model configured` 且模型已配置时对 `status=ok` 结果调用 judge），报告 Markdown 增加三列，judge 与确定性指标分开存放、不改写确定性指标；⑤新增 `evals/judges.py`、`tests/unit/test_n13_n14_eval.py`（19 项离线单测）。详见 17.8.3、17.8.4 与附录 A.26（D139–D141）。
+
+**v1.22 变更（2026-12-31，N1.2 真实 Embedding 与语义检索）**：不新增 API 字段、数据库迁移或前端类型，只补真实 Embedding 联调契约：①`scripts/reindex.py` 新增 `--env-file`（只读取本地私有 KEY=VALUE 文件中的 `EMBEDDING_*`，不读 `.env` 主文件，避免离线测试被真实 Embedding 配置污染；文件缺失返回 2）；②新增 `scripts/smoke_real_embedding.py`（N1.2 冒烟：导入两本 Fixture → `POST /documents/{id}/reindex` 重建语义索引 → 校验 `vector_index_meta` → `POST /search/semantic` 与 `POST /search/hybrid` 各 1 例并核对目标 Block 排名与整 Block 命中 → 改 `EMBEDDING_DIM` 不重建返回 `INDEX_NOT_READY`、`hybrid` 降级 `exact/semantic_index_not_ready` → Embedding 端点不可达降级 `exact/embedding_unavailable` → 单书范围只召回该书；报告写 `docs/eval_reports/n12_smoke_*.json`，只含 provider/model/dim、计数、排名、延迟与错误码，不含密钥与完整原文）；③`scripts/smoke_common.py` 抽出 N1.1/N1.2 冒烟脚本共用的 env 解析、脱敏、等待导入任务与 commit 读取；④语义检索/混合检索/降级/维度不匹配的运行时契约不变（8.2.1、D17）。详见 8.2.1、18.1 与附录 A.25（D136–D138）。
 
 **v1.21 变更（2026-12-30，N1.1 真实模型联调）**：不新增 API 字段、数据库迁移或前端类型，只补 `read_span` 工具层越界坐标语义与真实模型联调契约：①10.5 `read_span` 工具在调用 `evidence_service.read_span` 前预检坐标，`start`/`end` 不满足 `0 <= start < end <= len(block.text)` 时返回 `INVALID_ARGUMENTS`（`details` 带 `block_id`、`block_length`、`valid_range`），由 Loop 按既有 `INVALID_ARGUMENTS` 规则回填模型自我改参，不再直接终止 Run；`materialize_span`/`span_view` 的 `SPAN_INTEGRITY_ERROR` 契约不变（哈希不一致仍立即停止）；②9.6 停止条件表对应行同步；③新增 `scripts/smoke_real_model.py`（N1.1 冒烟：真实模型下 3 个 locate Run 走 `POST /study/runs` → SSE → 证据跳回，记录 latency / token / 错误码，密钥只从环境变量读取、不落盘）；④证据契约不变（Span 仍只由 `materialize_span` 写入、哈希仍每次重切校验）。
 
@@ -1092,6 +1096,15 @@ API 与工具层不得感知具体实现。
   当前配置与 manifest 不一致（维度或模型变更）→ `INDEX_NOT_READY`，必须重建，不静默混用。
 - 语义范围解析与精确检索相同：由 Repository 先固定为 `ready` 文档 ID 列表；部分文档未就绪时
   返回已就绪结果并标 `partial_index=true`／`skipped_document_ids`；全部未就绪才 `INDEX_NOT_READY`。
+- 语义索引只在 `POST /documents/{id}/reindex` 或 `scripts/reindex.py` 构建（导入不隐式建向量）；
+  配置真实 Embedding 后必须显式重建一次。`scripts/reindex.py --env-file` 只读取本地私有
+  KEY=VALUE 文件中的 `EMBEDDING_*`（不读 `.env` 主文件，避免离线测试被真实配置污染；文件缺失返回 2），
+  环境变量优先于文件值。
+- 真实 Embedding 联调由 `scripts/smoke_real_embedding.py` 验证（v1.22）：两本 Fixture 重建语义索引后，
+  `search_semantic` / `search_hybrid` 各至少 1 例核对目标 Block 排名与整 Block 命中；
+  改 `EMBEDDING_DIM` 不重建时 `search_semantic` 返回 `INDEX_NOT_READY`、`search_hybrid` 降级
+  `mode=exact`/`degraded_reason=semantic_index_not_ready`；Embedding 端点不可达时降级
+  `mode=exact`/`degraded_reason=embedding_unavailable`；单书范围只召回该书。
 
 **Hybrid 合并**
 
@@ -3629,12 +3642,13 @@ System C 结果：
 evals/
   __init__.py
   schema.py              # GoldenCase / ExpectedEvidence 等 Pydantic 严格模型与加载校验
-  metrics.py             # 自动指标 + 人工评审表 + 聚合
+  metrics.py             # 自动指标 + 人工评审表 + 聚合（v1.23 含三项 judge 指标）
+  judges.py              # LLM-as-judge 固定 prompt 与解析（N1.4，v1.23）
   run_eval.py            # CLI：加载 Case → 跑三组 Runner → 写报告
   baselines/
     __init__.py
     direct_llm.py        # Baseline A：问题 + 孤立选段，无工具
-    naive_rag.py         # Baseline B：固定 Block Chunk + Top-K + 直接生成
+    naive_rag.py         # Baseline B：固定 Chunk + 向量 Top-K + 直接生成（v1.23）
     full_system.py       # System C：导入 Fixture → 现有 Study API 全流程
   cases/
     *.yaml               # ≥30 个人工标注 Case
@@ -3674,7 +3688,7 @@ evals/
 #### 17.8.3 三组 Runner 语义
 
 - **Baseline A（direct_llm）**：只把问题与孤立选段（anchor Block 文本，无检索工具、无邻段）发给模型，让模型直接作答；输出 `text`，不产生 `span_id` 引用（若模型文字中出现类似引文，仍标记 `citation_integrity=not_applicable`）。
-- **Baseline B（naive_rag）**：对书库文档的全部 Block 做固定大小 Chunk（字符数固定、不按语义切分），按词频（字符 bigram/英文词，确定性、离线）取 Top-K，把 Chunk 拼接成上下文发给模型直接作答；答案不带后端 Span 引用，无法通过 Span 完整性机制。
+- **Baseline B（naive_rag，v1.23 修订）**：对目标书库文档的全部 Block 拼成文本流，按固定字符数 Chunk（`NAIVE_CHUNK_CHARS=400`，跨 Block 边界、不按段落/语义切分），用 Embedding Provider（配置了真实 `EMBEDDING_*` 用真实端点，否则 Fake）对 Chunk 与 query 向量化，按余弦相似度取 Top-K（`NAIVE_TOP_K=4`），把 Chunk 拼接成上下文发给模型直接作答；Chunk 记录覆盖的 Block ID 写入 `retrieved_block_ids`（`evidence_recall` 用 Block 级近似口径）；答案不带后端 Span 引用，无法通过 Span 完整性机制；Provider 调用失败记 `error`，不静默退回关键词匹配。
 - **System C（full_system）**：导入两本 Fixture 到临时数据库并走现有 `app/services/study.py` 的 `submit_run` 全流程（真实工具、证据门禁、最终校验、引文渲染）；可在离线 `FakeModelGateway` 脚本化场景（用于框架自检）或配置真实 `MODEL_PROVIDER`（真实评测）下运行。重放记忆类 Case 时按 `memory_setup` 先准备记忆状态再跑。
 - 三组 Runner 都以统一 `RunOutcome` 记录：`runner`、`case_id`、`status`、`answer_status`、`text`、`citations`（`citation_id`/`span_id`/`exact_text`）、`cited_span_ids`、`claim_types`、`claim_authors`、`support_levels`、`evidence_group_authors`、`missing_authors`、`tool_steps`、`usage`、`latency_ms`、`error`。
 
@@ -3691,6 +3705,10 @@ evals/
 - `scope_coverage`（v1.18）：`required_author_keys` 应为 `found`、`missing_author_keys` 应为 `not_in_library`／`no_relevant_passage`（或列入 `missing_authors`）的匹配比例；A/B 无作者覆盖信息时 `not_run`，Case 无作者断言时 `not_applicable`；
 - `context_accuracy`：`required_section_ids` 与输出引用 Block 所属 Section 命中比例；
 - `efficiency`：`tool_steps`、`model_calls`、`latency_ms`、`usage`（有真实值时给出，否则 `not_run`）。
+- `faithfulness`（v1.23，N1.4）：LLM-as-judge 把答案拆成陈述，返回被证据支持的比例（0–1）；judge 输出 `{"statements": [{"text", "supported"}]}`；
+- `answer_correctness`（v1.23，N1.4）：LLM-as-judge 对比答案与 `reference_answer` 的语义一致分（0–1，`verdict` 为 `correct|partial|incorrect`）；Case 无 `reference_answer` 时 `not_run`；
+- `answer_relevancy`（v1.23，N1.4）：LLM-as-judge 判断答案是否直接回应问题（0–1，`verdict` 为 `relevant|partial|irrelevant`）；
+- 三项 judge 指标只在 `--judge` 且 `--model configured` 时对 `status=ok` 的结果计算；未启用、答案为空、judge 输出非法或网关错误时分别 `not_run`／`error`，不猜分数；judge prompt 固定为 `evals/judges.py` 的 `JUDGE_PROMPT_VERSION=n14-v1`，占位符只用 `{question}/{context}/{history}`；judge 结果与确定性指标分开存放，不改写确定性指标；`calibration_agreement()` 计算人工标注与 judge 的一致率（未标注 `not_run`）。
 
 人工指标（不自动填数，输出评审表模板，未评写 `not_run`）：`evidence_sufficiency`、`teaching_policy`、`memory_precision` 及人工 `conclusion`。
 
@@ -3799,6 +3817,13 @@ STUDY_GRAPH_ENABLED=false
 
 不配置 Embedding 时项目照常可用，仅丧失语义召回；`/api/v1/capabilities` 如实报告
 `embedding=false`、`semantic_index_status=not_configured`。
+
+真实 Embedding（v1.22，N1.2）本地参考配置：Ollama `bge-m3`（`EMBEDDING_PROVIDER=ollama`、
+`EMBEDDING_MODEL=bge-m3`、`EMBEDDING_BASE_URL=http://127.0.0.1:11434/v1`、`EMBEDDING_DIM=1024`、
+`EMBEDDING_API_KEY=ollama` 占位），写入 gitignored 的 `.env.embed.local`，由
+`scripts/reindex.py --env-file` 与 `scripts/smoke_real_embedding.py --env-file` 显式加载。
+换模型或维度后必须重建索引，否则 `search_semantic` 返回 `INDEX_NOT_READY`、`search_hybrid`
+降级为 `mode=exact`／`degraded_reason=semantic_index_not_ready`。
 
 ### 18.2 目标启动命令
 
@@ -4738,3 +4763,19 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D134 | 新增 `scripts/smoke_real_model.py`：真实模型下跑 3 个 locate Run（`POST /study/runs` → SSE → 证据跳回校验），记录每次 latency / token / 错误码，输出 JSON 到 `docs/eval_reports/n11_smoke_*.json`（不含密钥、不含原文全文）；密钥只从环境变量或 `--env-file` 指定的本地私有文件读取（不读 `.env` 主文件，避免离线测试被真实模型配置污染）；`--dry-run` 不调用模型只校验配置 | N1.1 验收「真实模型下 3 个 locate Run 成功；任何 Provider 错误不永久卡在思考中」；`.env` 写入真实 `MODEL_*` 会让 4 个离线测试（`test_health` / `test_study_api` / `test_m21_settings` / `test_m18_eval`）失败，故真实配置放独立 gitignored 文件（`.env.*.local`），离线测试保持不依赖真实模型 |
 | D135 | 冒烟脚本的 SSE 读取按 `sequence` 校验连续、`Last-Event-ID` 续传一次；断言终态 `completed`/`failed` 都有终态事件；结果记录每个 Run 的工具错误码分布（如 `INVALID_ARGUMENTS` 越界改参、`SPAN_INTEGRITY_ERROR`、`INDEX_NOT_READY`）与 `validated` 状态 | 记录真实模型下的失败模式（N1.1 知识准备：结构化输出失败模式、错误码） |
 
+
+### A.25 v1.22 N1.2 真实 Embedding 与语义检索决策（2026-12-31）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D136 | `scripts/reindex.py` 新增 `--env-file`：只读取本地私有 KEY=VALUE 文件（如 `.env.embed.local`，gitignored、0600）中的 `EMBEDDING_*`，不读 `.env` 主文件；环境变量优先于文件值；文件缺失返回 2 | 真实 Embedding 配置写进 `.env` 会让假设未配置 Embedding 的离线测试（`test_health`、`test_m21_settings` 等）失败；沿用 N1.1 D134 的独立 gitignored 文件做法，离线测试保持不依赖真实 Embedding |
+| D137 | 新增 `scripts/smoke_real_embedding.py`：真实 Embedding 端点（OpenAI 兼容 `/v1/embeddings`，本地 Ollama `bge-m3`、1024 维）下导入两本 Fixture → `POST /documents/{id}/reindex` → 校验 `vector_index_meta`（provider/model/dim/status/row_count）→ `search_semantic` / `search_hybrid` 各 1 例核对目标 Block 排名与整 Block 命中（`span_id=null`）→ 改 `EMBEDDING_DIM` 不重建返回 `INDEX_NOT_READY`、`hybrid` 降级 `exact/semantic_index_not_ready` → 端点不可达降级 `exact/embedding_unavailable` → 单书范围不跨书；报告写 `docs/eval_reports/n12_smoke_*.json`，只含 provider/model/dim、计数、排名、延迟与错误码 | N1.2 验收「真实 embedding 下 `search_semantic` / `search_hybrid` 各 1 例；维度不匹配报 `INDEX_NOT_READY`」；报告不含密钥与完整原文 |
+| D138 | 抽出 `scripts/smoke_common.py`（env 解析、脱敏、等待导入任务、空闲端口、commit 读取），`smoke_real_model.py` 与 `smoke_real_embedding.py` 共用；语义索引仍只在 `reindex` 构建（导入不隐式建向量），运行时检索/降级契约不变（8.2.1、D17） | 两个冒烟脚本重复了同一组本地私有环境文件与脱敏逻辑；不改变任何 API 字段、数据库迁移或前端类型 |
+
+### A.26 v1.23 N1.3 Naive RAG 基线与 N1.4 评测指标补齐决策（2026-12-31）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D139 | Baseline B `naive_rag` 改为「固定字符切块（400 字，跨 Block 边界）+ Embedding 向量 top-k（k=4）+ 拼上下文直接生成」；chunk 记录覆盖 Block ID；配置了真实 `EMBEDDING_*` 用真实端点、否则 Fake（离线/自检）；Provider 失败记 `error`；`evidence_recall` 对 Block 级候选做「黄金 Span 所属 Block 命中」近似并在 `note` 注明口径 | N1.3 验收「B 组使用 top-k 且有 chunk 切分；与 A/C 同题同模型」；原 `_naive_context` 只是把整本书拼接截断，是稻草人基线；切块跨 Block 边界是朴素 RAG 与 System C「按 Block/章节/邻段」的真实差异 |
+| D140 | 新增 `evals/judges.py` 实现三项 RAGAS 口径 LLM-as-judge：`faithfulness`（答案陈述被证据支持的比例）、`answer_correctness`（对 `reference_answer` 的 0–1 语义一致分）、`answer_relevancy`（是否直接回应问题的 0–1 分）；固定 prompt 版本 `n14-v1`，占位符只用 `{question}/{context}/{history}`；只认结构化 JSON，解析失败/网关错误记 `status=error`，缺答案或缺 `reference_answer` 记 `not_run`；judge 指标与确定性指标分开存放，不改写确定性指标 | N1.4 验收「用固定 judge 输出做确定性单测」；17.6「不能仅用 LLM-as-Judge 自我证明」；固定 prompt 版本便于校准与回归（N4.3） |
+| D141 | `GoldenCase` 新增可选 `reference_answer`（17 条 Case 人工标注）；`RunOutcome` 新增 `context_text`；`run_eval.py` 新增 `--judge`（仅 `--model configured` 且模型已配置时对 `status=ok` 结果调用 judge），报告 Markdown 增加三列，未启用时三项 judge 指标 `not_run`；校准一致率由 `calibration_agreement()` 计算，未标注 `not_run` | 评测层只读 Case、不改写期望值；`not_run` 语义保持诚实；人工抽检 10 条与 judge 一致率属 N4.3 校准，本轮提供工具不填数字 |

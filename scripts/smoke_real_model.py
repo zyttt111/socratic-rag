@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
@@ -37,36 +36,25 @@ import httpx
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from scripts.smoke_common import (  # noqa: E402
+    free_port,
+    git_commit,
+    load_env_file,
+    redact,
+    wait_job,
+)
+
+_free_port = free_port
+_git_commit = git_commit
+_load_env_file = load_env_file
+_redact = redact
+_wait_job = wait_job
+
 FIXTURE_FILES = {
     "plato_republic": "plato_republic_jowett_excerpt.epub",
     "zhuangzi_inner_chapters": "zhuangzi_inner_chapters_excerpt.epub",
 }
 DEFAULT_CASES = ("locate_001", "locate_002", "locate_005")
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-def _load_env_file(path: Path) -> dict[str, str]:
-    """读取 KEY=VALUE 行（忽略注释与空行）；不打印值。"""
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def _redact(text: str, secrets: list[str]) -> str:
-    for secret in secrets:
-        if secret and len(secret) >= 8:
-            text = text.replace(secret, "[REDACTED]")
-    return text
 
 
 def _parse_sse(text: str) -> list[dict[str, str]]:
@@ -111,16 +99,6 @@ def _case_plan(case_ids: list[str]) -> list[dict[str, Any]]:
             }
         )
     return plans
-
-
-def _wait_job(http: httpx.Client, job_id: str, timeout: float = 60.0) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        body = http.get(f"/api/v1/imports/{job_id}").json()
-        if body["status"] in {"ready", "failed", "cancelled"}:
-            return body
-        time.sleep(0.1)
-    raise TimeoutError(f"导入任务 {job_id} 未到终态")
 
 
 def _anchor_for(http: httpx.Client, document_id: str, block_id: str) -> dict[str, Any]:
@@ -388,13 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         and all(check["exact_match"] for check in item["citation_checks"])
         for item in results
     )
-    commit = ""
-    try:
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
-        ).strip()
-    except Exception:  # noqa: BLE001
-        commit = "unknown"
+    commit = _git_commit(ROOT)
     report = {
         "schema_version": "1",
         "kind": "n11_real_model_smoke",
