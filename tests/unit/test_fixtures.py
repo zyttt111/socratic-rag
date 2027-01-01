@@ -13,6 +13,7 @@ from lxml import etree
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 ENGLISH = FIXTURES / "plato_republic_jowett_excerpt.epub"
 CHINESE = FIXTURES / "zhuangzi_inner_chapters_excerpt.epub"
+KANT = FIXTURES / "kant_prolegomena_excerpt.epub"
 
 
 def _entries(path: Path) -> list[str]:
@@ -145,3 +146,42 @@ def test_fixture_has_no_absolute_or_traversal_paths(path: Path):
     for name in _entries(path):
         assert not name.startswith("/")
         assert ".." not in Path(name).parts
+
+
+# ---------------------------------------------------------------------------
+# N1.5 第三本 Fixture：康德《任何一种能够作为科学出现的未来形而上学导论》
+# 原样提交（不重打包、不经 build_fixtures.py 生成），只锁结构与可解析性。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not KANT.exists(), reason="康德 EPUB 受版权保护、不入库；本地自备 tests/fixtures/kant_prolegomena_excerpt.epub 后运行")
+def test_kant_fixture_is_valid_epub_with_expected_structure():
+    assert KANT.exists()
+    entries = _entries(KANT)
+    assert entries[0] == "mimetype"
+    assert "META-INF/container.xml" in entries
+    with zipfile.ZipFile(KANT) as z:
+        tree = etree.fromstring(z.read("content.opf"))
+    ns = {"dc": "http://purl.org/dc/elements/1.1/"}
+    titles = tree.xpath("//dc:title/text()", namespaces=ns)
+    creators = tree.xpath("//dc:creator/text()", namespaces=ns)
+    assert titles == ["任何一种能够作为科学出现的未来形而上学导论"]
+    assert creators == ["【德】康德"]
+
+
+@pytest.mark.skipif(not KANT.exists(), reason="康德 EPUB 受版权保护、不入库；本地自备 tests/fixtures/kant_prolegomena_excerpt.epub 后运行")
+def test_kant_fixture_parses_to_blocks_sections_and_author_key():
+    from app.config import Settings
+    from app.importers.epub_importer import EpubImporter
+
+    parsed = EpubImporter(Settings(app_data_dir=FIXTURES)).parse(KANT)
+    assert parsed.author_key == "德康德"
+    assert parsed.language == "zh"
+    assert len(parsed.sections) == 12
+    assert len(parsed.blocks) == 1391
+    section_titles = [section.title for section in parsed.sections]
+    for expected in ("导言", "前言 论一切形而上学知识的特点", "《导论》的总问题", "先验的主要问题"):
+        assert expected in section_titles
+    texts = "".join(block.text for block in parsed.blocks)
+    for phrase in ("先天综合命题", "自在之物", "因果连结概念", "纯粹理性"):
+        assert phrase in texts

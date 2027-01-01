@@ -31,16 +31,18 @@ from evals.schema import (
     CATEGORY_MINIMUMS,
     CaseSchemaError,
     GoldenCase,
+    available_fixture_books,
     load_cases,
     load_fixture_document,
     validate_case_set,
 )
 
-FIXTURES = ("plato_republic", "zhuangzi_inner_chapters")
+FIXTURES = ("plato_republic", "zhuangzi_inner_chapters", "kant_prolegomena")
 
 
 def _fixtures() -> dict:
-    return {book: load_fixture_document(book) for book in FIXTURES}  # type: ignore[arg-type]
+    # 第三本康德 EPUB 受版权保护、不入库；只加载本地存在的书（缺失时跳过依赖它的 Case 校验）
+    return {book: load_fixture_document(book) for book in available_fixture_books()}  # type: ignore[arg-type]
 
 
 def test_golden_cases_at_least_30_and_cover_all_categories():
@@ -363,10 +365,13 @@ def test_run_eval_fake_writes_framework_only_report(tmp_path: Path):
 
     report = asyncio.run(run_all(model_mode="fake", report_dir=tmp_path, report=True))
     assert report["run_status"] == "framework_only"
-    assert report["case_count"] == len(load_cases())
+    # 本地有康德 EPUB 时 55 条；缺失时跳过 16 条康德 Case（39 条）
+    expected_cases = len(load_cases()) - len(report["runtime"]["skipped_cases_unavailable_fixtures"])
+    assert report["case_count"] == expected_cases
     assert report["model_mode"] == "fake"
     assert report["code_commit"]
-    assert set(report["fixture_hashes"]) == set(FIXTURES)
+    assert set(report["fixture_hashes"]) == set(report["runtime"]["fixture_books"])
+    assert set(report["fixture_hashes"]) <= set(FIXTURES)
     assert report["fixture_hashes"]["plato_republic"]
     for name in ("direct_llm", "naive_rag", "full_system"):
         summary = report["runners"][name]

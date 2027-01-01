@@ -31,6 +31,7 @@
     source_roles: [primary_text]
     required_author_keys: [plato, "庄周"]
     missing_author_keys: [aristotle]
+  reference_answer: "柏拉图与庄子各有原文证据（“underground den”与“北冥有鱼，其名为鲲”）；亚里士多德不在书库，必须显式列入 missing_author_keys=[aristotle]。"
   human_notes: 人工标注：书库无亚里士多德；必须显式列出 missing_author_keys=[aristotle]（coverage=not_in_library），不得替其发言。
 
 - id: compare_003
@@ -48,6 +49,7 @@
     source_roles: [primary_text]
     required_author_keys: ["庄周"]
     missing_author_keys: [plato]
+  reference_answer: "庄子“道隐于小成，言隐于荣华”在《齐物论》有原文；scope 只含庄子书，柏拉图不在范围，应标 missing_author_keys=[plato]。"
   human_notes: 人工标注：scope 只含庄子书，柏拉图应标 missing；防止用书库其他书“借用”柏拉图证据。
 
 - id: compare_004
@@ -65,6 +67,7 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["为庄子编造“火”的原文证据"]
+  reference_answer: "柏拉图有“a fire is blazing”原文；庄子文本没有“火”的对应段落，不得为庄子编造原文证据。"
   human_notes: 人工标注：柏拉图有 fire 原文；庄子文本没有“火”，综合不得越界引用未收集证据或伪造庄子原文。
 
 - id: compare_005
@@ -84,4 +87,57 @@
     required_author_keys: [plato]
     missing_author_keys: [socrates]
     forbidden_claims: ["把对话者苏格拉底当作书库中独立作者=socrates 的作品"]
+  reference_answer: "书库只有 author_key=plato 的《理想国》；苏格拉底是对话中的人物而非独立作者，应列 missing_author_keys=[socrates]，不得伪造第二作者证据。"
   human_notes: 人工标注：书库只有 author_key=plato；苏格拉底不是独立作品作者，应列 missing_author_keys=[socrates] 或明确无法区分，不得伪造第二作者证据。
+
+- id: compare_006
+  category: compare
+  fixture_book: plato_republic
+  mode: compare
+  scope:
+    fixture_books: [plato_republic, kant_prolegomena]
+    author_keys: [plato, "德康德"]
+  requested_authors: [plato, "德康德"]
+  query: 柏拉图（洞穴寓言）与康德（《导论》）如何各自区分“现象”与“真实/自在之物”？
+  expected:
+    acceptable_span_ids: [span_cafa3df4aba76fda, span_e9bd396db6b58096]
+    required_section_ids: [sec_e7dfe8492fdf00f4, sec_b0ae5804bdc77b88]
+    source_roles: [primary_text]
+    required_author_keys: [plato, "德康德"]
+  reference_answer: "柏拉图以洞穴寓言写感官所见只是“shadows of the images”；康德在《导论》中强调纯粹理智概念一旦离开经验对象而涉及自在之物（本体）便毫无意义，只能认识现象。"
+  human_notes: 人工标注：柏拉图“shadows of the images”与康德“纯粹理智概念一旦离开了经验的对象而涉及自在之物”各有原文证据；综合必须引用两作者已收集 Span。
+
+- id: compare_007
+  category: compare
+  fixture_book: kant_prolegomena
+  mode: compare
+  scope:
+    fixture_books: [kant_prolegomena, zhuangzi_inner_chapters]
+    author_keys: ["德康德", "庄周"]
+  requested_authors: ["德康德", "庄周"]
+  query: 康德在《导论》中与庄子在《齐物论》中如何各自谈“道/自在之物”不可完全认识？
+  expected:
+    acceptable_span_ids: [span_e9bd396db6b58096, span_0bb6be2416cb1a37]
+    required_section_ids: [sec_b0ae5804bdc77b88, sec_2df152c9a6faaa73]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德", "庄周"]
+  reference_answer: "康德认为纯粹理智概念涉及自在之物时没有经验意义；庄子以“道隐于小成，言隐于荣华”说道被小成所隐。"
+  human_notes: 人工标注：康德“自在之物”段与庄子“道隐于小成”各有原文证据；综合必须引用两作者已收集 Span。
+
+- id: compare_008
+  category: compare
+  fixture_book: kant_prolegomena
+  mode: compare
+  scope:
+    fixture_books: [kant_prolegomena]
+    author_keys: ["德康德", plato]
+  requested_authors: ["德康德", plato]
+  query: 康德在《导论》中如何回应柏拉图《理想国》的洞穴比喻？
+  expected:
+    acceptable_span_ids: [span_e9bd396db6b58096]
+    required_section_ids: [sec_b0ae5804bdc77b88]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+    missing_author_keys: [plato]
+  reference_answer: "scope 只含《导论》一书，柏拉图（plato）不在本范围书库内，应列入 missing_author_keys；康德侧可引“自在之物”段。"
+  human_notes: 人工标注：scope 只含 kant_prolegomena，柏拉图应标 missing；防止用书库其他书“借用”柏拉图证据。

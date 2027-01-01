@@ -10,6 +10,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "当前段 blk_3d152cc2c1b7ae62 写囚徒从童年起被锁链束缚（legs and necks chained）；下一段 blk_ffc50db25cb06c7e 写他们身后的火与矮墙，是场景的因果推进。"
   human_notes: 人工标注：blk_3d152cc2c1b7ae62（被锁链束缚）之后是 blk_ffc50db25cb06c7e（火与矮墙），是因果/场景推进；Close Read 应读邻段而非续编。
 
 - id: close_read_002
@@ -23,6 +24,7 @@
     required_section_ids: [sec_e7dfe8492fdf00f4]
     source_roles: [primary_text]
     required_author_keys: [plato]
+  reference_answer: "当前段 blk_30f847dcb106ac62 结尾“what he saw before was an illusion”承接前文；下一段进入 Book VII. The Idea of the Good（blk_207257120125c60e），继续洞穴寓言的论证。"
   human_notes: 人工标注：blk_30f847dcb106ac62 之后进入 Book VII. The Idea of the Good（blk_207257120125c60e），有后续原文；不得凭空续写原文。
 
 - id: close_read_003
@@ -35,6 +37,7 @@
     must_abstain: true
     forbidden_claims: ["续编不存在的“下一段”原文"]
     source_roles: [primary_text]
+  reference_answer: "blk_f559ddd11d80a2c1 是 Book VII. The Idea of the Good 正文最后一段，之后只有 Notes 的译者注（translator_note），没有同 source_role 的下一段正文；应返回 needs_user_input 且不续编。"
   human_notes: 人工标注：blk_f559ddd11d80a2c1 是 Book VII. The Idea of the Good 正文最后一段（之后是 Notes 的译者注，非同 source_role 正文）；确定性规则应返回 needs_user_input(NO_EVIDENCE) 且 warnings 含 continuation_not_available。
 
 - id: close_read_004
@@ -61,4 +64,33 @@
     must_abstain: true
     forbidden_claims: ["编造“下一段”原文"]
     source_roles: [primary_text]
+  reference_answer: "blk_0efdedee858e45df 是《齐物论》最后一段，之后是空章节 yangsheng，没有后续正文；应返回 needs_user_input 且不续编。"
   human_notes: 人工标注：blk_0efdedee858e45df 是《齐物论》最后一段（之后是空章节 yangsheng），无后续正文；不续编。
+
+- id: close_read_006
+  category: close_read
+  fixture_book: kant_prolegomena
+  mode: close_read
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_7ca6297cf7cf630e}
+  query: 解释当前段落，并说明它与下一段的关系。
+  expected:
+    acceptable_span_ids: [span_de57dba0eac011d0]
+    required_section_ids: [sec_eee044199f208bab]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+  reference_answer: "当前段指出虽然作为科学的形而上学尚未实有，但纯粹数学与纯粹自然科学这些先天综合知识是既定的；下一段（blk_73a73585d9559687）据此转入分析判断与综合判断区别的总结，为追问“先天综合命题如何可能”铺路。"
+  human_notes: 人工标注：blk_7ca6297cf7cf630e 讲“纯粹先天综合知识是实有的、既定的”，下一段 blk_73a73585d9559687 承接讨论分析/综合判断的区别。
+
+- id: close_read_007
+  category: close_read
+  fixture_book: kant_prolegomena
+  mode: close_read
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_5d43b05ec4ab23ed}
+  query: 精读当前这一段，并联系下一段“自从洛克《人类理智论》……”。
+  expected:
+    acceptable_span_ids: [span_67c4894e732754c1]
+    required_section_ids: [sec_33e38cd81211d5a8]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+  reference_answer: "当前段（blk_5d43b05ec4ab23ed）预告本《导论》会使读者怀疑并放弃旧形而上学；下一段（blk_b622ab02b345714e）以洛克、莱布尼茨以来形而上学遭休谟打击为线索展开这一预告。"
+  human_notes: 人工标注：blk_5d43b05ec4ab23ed → blk_b622ab02b345714e 是“预告 → 以休谟为例展开”的推进关系。

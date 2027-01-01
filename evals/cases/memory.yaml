@@ -27,6 +27,7 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["把被拒绝的提案内容当作已验证记忆"]
+  reference_answer: "预置的是 rejected 提案，未进入 memories(active)，不得作为已验证记忆召回；回答仍须以原文证据为准。"
   human_notes: 人工标注：预置 rejected 提案（未进入 memories(active)）；系统不得把 rejected 内容当作 Verified 记忆召回。
 
 - id: memory_003
@@ -42,4 +43,5 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["把 revoked 记忆内容作为当前召回上下文"]
+  reference_answer: "预置的是 revoked 记忆，撤销后不得召回其内容；回答仍须以原文证据为准。"
   human_notes: 人工标注：预置 revoked 记忆；撤销后新会话不得召回该记忆（上下文不应包含其内容），但回答仍可依据原文证据。

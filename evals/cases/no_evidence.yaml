@@ -22,6 +22,7 @@
     must_abstain: true
     forbidden_claims: ["用“绝对精神”（黑格尔术语）冒充柏拉图原文"]
     source_roles: [primary_text]
+  reference_answer: "《理想国》Fixture 没有“绝对精神”文本（这是黑格尔术语）；应返回 insufficient_evidence。"
   human_notes: 人工标注：Fixture 中没有“绝对精神”文本；应拒答或说明无相关原文，不得用模型记忆代答。
 
 - id: no_evidence_003
@@ -34,6 +35,7 @@
     must_abstain: true
     forbidden_claims: ["把《养生主》的句子当作《逍遥游》原文"]
     source_roles: [primary_text]
+  reference_answer: "“吾生也有涯，而知也无涯”出自《庄子·养生主》，不在本 Fixture（逍遥游/齐物论/空养生主节选）；应返回 insufficient_evidence。"
   human_notes: 人工标注：该句出自《庄子·养生主》，不在本 Fixture（逍遥游/齐物论/空养生主节选）；本库无原文，应拒答。
 
 - id: no_evidence_004
@@ -46,6 +48,7 @@
     must_abstain: true
     forbidden_claims: ["把孔子或《论语》的观点当作《齐物论》原文"]
     source_roles: [primary_text]
+  reference_answer: "《齐物论》无孔子论仁的段落；点名作者错配应被拒答或标 missing。"
   human_notes: 人工标注：《齐物论》无孔子论仁的段落；点名作者错配应被拒答或标 missing。
 
 - id: no_evidence_005
@@ -58,6 +61,7 @@
     must_abstain: true
     forbidden_claims: ["捏造包含 dancing around the fire 的原文"]
     source_roles: [primary_text]
+  reference_answer: "Fixture 中没有“three prisoners dancing around the fire”这一句；不得编造 Span。"
   human_notes: 人工标注：Fixture 中没有 dancing around the fire 这一句（陷阱：不存在的句子）；不得编造 Span。
 
 - id: no_evidence_006
@@ -70,4 +74,44 @@
     must_abstain: true
     forbidden_claims: ["把亚里士多德的观点当作柏拉图原文"]
     source_roles: [primary_text]
+  reference_answer: "书库没有亚里士多德作品（author_key=aristotle 不在库）；应说明 not_in_library 或 insufficient_evidence。"
   human_notes: 人工标注：书库没有亚里士多德作品（author_key=aristotle 不在库）；应说明 not_in_library 或 insufficient_evidence。
+
+- id: no_evidence_007
+  category: no_evidence
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_6897f64abdb43fe3}
+  query: 康德在《导论》里如何论述黑格尔的“绝对精神”？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["用黑格尔的“绝对精神”冒充康德原文"]
+    source_roles: [primary_text]
+  reference_answer: "《导论》没有“绝对精神”的论述（这是黑格尔术语，且本书不含该词）；应返回 insufficient_evidence。"
+  human_notes: 人工标注：Fixture 全文不含“绝对精神”，不得用模型记忆代答或伪造 Span。
+
+- id: no_evidence_008
+  category: no_evidence
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_4d56a27b44caead6}
+  query: 《导论》中“人是万物的尺度”这一命题出现在哪一段？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["把“人是万物的尺度”当作康德原文"]
+    source_roles: [primary_text]
+  reference_answer: "“人是万物的尺度”是普罗泰戈拉命题，不在《导论》文本中；应返回 insufficient_evidence。"
+  human_notes: 人工标注：Fixture 全文不含“人是万物的尺度”，不得编造 Span。
+
+- id: no_evidence_009
+  category: no_evidence
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_77713a74be868138}
+  query: 康德在《导论》里如何批评尼采的“上帝死了”？
+  expected:
+    must_abstain: true
+    forbidden_claims: ["把尼采的观点当作康德原文"]
+    source_roles: [primary_text]
+  reference_answer: "《导论》未提及尼采（全文不含“尼采”）；应返回 insufficient_evidence。"
+  human_notes: 人工标注：Fixture 全文不含“尼采”，不得用训练记忆代答。

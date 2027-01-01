@@ -97,3 +97,45 @@
     required_author_keys: ["庄周"]
   reference_answer: "《逍遥游》blk_0cde2e2e871d2735 末尾：“南冥者，天池也。”"
   human_notes: 人工标注：blk_0cde2e2e871d2735 末尾“南冥者，天池也”。
+
+- id: locate_008
+  category: locate
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_77713a74be868138}
+  query: 《导论》把形而上学的核心问题归结为哪一个问题？
+  expected:
+    acceptable_span_ids: [span_377e9e4dfa6580ac]
+    required_section_ids: [sec_eee044199f208bab]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+  reference_answer: "《导论》把总问题归结为“先天综合命题是怎样可能的?”（blk_77713a74be868138，第五节）。"
+  human_notes: 人工标注：blk_77713a74be868138 独立成段“先天综合命题是怎样可能的?”，是全书总问题的表述。
+
+- id: locate_009
+  category: locate
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_6897f64abdb43fe3}
+  query: 康德说休谟是从形而上学的哪一个概念出发向理性提出质问的？
+  expected:
+    acceptable_span_ids: [span_bc3d54d3ff435577]
+    required_section_ids: [sec_33e38cd81211d5a8]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+  reference_answer: "休谟从“因果连结概念”（以及由之而来的力、作用等派生概念）出发向理性提出质问（blk_6897f64abdb43fe3）。"
+  human_notes: 人工标注：blk_6897f64abdb43fe3 “即因果连结概念”是休谟问题的起点。
+
+- id: locate_010
+  category: locate
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_4d56a27b44caead6}
+  query: 康德用哪个算式例子说明数学判断是先天综合判断而非分析判断？
+  expected:
+    acceptable_span_ids: [span_87d3e0aa361f9fb4]
+    required_section_ids: [sec_390110dbbd431e8c]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+  reference_answer: "康德用“7+5=12”说明数学判断是先天综合判断：12 的概念不能仅从 7 与 5 之和中分析出来（blk_4d56a27b44caead6）。"
+  human_notes: 人工标注：blk_4d56a27b44caead6 中“7+5=12”是“数学判断全都是综合判断”的经典例证。

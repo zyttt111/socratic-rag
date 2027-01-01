@@ -40,3 +40,7 @@ logs/
 
 # TypeScript 增量构建缓存
 frontend/tsconfig.tsbuildinfo
+
+# N1.5 第三本书（康德《导论》，商务印书馆 2011 译本，受版权保护）：本地 Fixture，不入库
+# 放到 tests/fixtures/kant_prolegomena_excerpt.epub 后可跑康德 Case 与相关测试
+tests/fixtures/kant_prolegomena_excerpt.epub

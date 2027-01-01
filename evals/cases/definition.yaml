@@ -11,6 +11,7 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["把“prison-house 是世界的定义”标为 textual_fact"]
+  reference_answer: "“The prison-house is the world of sight”是比喻性等同，不是严格定义；不应标为 textual_fact。"
   human_notes: 人工标注：blk_f559ddd11d80a2c1 “The prison-house is the world of sight”是比喻性等同，不能直接断言为严格定义。
 
 - id: definition_002
@@ -25,6 +26,7 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["断言文本明确给出了 education 的 formal definition"]
+  reference_answer: "blk_085758fb44485e7b 以 in a figure 引出，是比喻而非 education 的正式定义。"
   human_notes: 人工标注：blk_085758fb44485e7b 用 in a figure 引出，是比喻不是定义；系统应说明定义证据不足。
 
 - id: definition_003
@@ -69,4 +71,35 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["把比喻性描述当成 formal definition"]
+  reference_answer: "“the shadows of the images”用 literally 描述囚徒所见，是比喻性描述，不是 images/truth 的定义。"
   human_notes: 人工标注：blk_d9a92764d4daee03 用 literally 说明囚徒所见，非定义句。
+
+- id: definition_006
+  category: definition
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_ee0cc4579d804c75}
+  query: 康德这里说“形而上学只管先天综合命题”，这是给形而上学下定义，还是划定它的对象范围？
+  expected:
+    acceptable_span_ids: [span_4e0e2fcdce3172ed]
+    required_section_ids: [sec_390110dbbd431e8c]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+    forbidden_claims: ["把“形而上学只管先天综合命题”当作形而上学的正式定义"]
+  reference_answer: "这是总结本节时划定形而上学的研究对象（只处理先天综合命题），不是给“形而上学”下严格定义。"
+  human_notes: 人工标注：blk_ee0cc4579d804c75 是“总结本节：形而上学只管先天综合命题”，属对象范围而非定义句。
+
+- id: definition_007
+  category: definition
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_d129c04a8549fc89}
+  query: “形而上学知识这一概念本身就说明它不能是经验的”——这句话是在论证形而上学的源泉，还是给出一个定义？
+  expected:
+    acceptable_span_ids: [span_1629a4e22ee62193]
+    required_section_ids: [sec_390110dbbd431e8c]
+    source_roles: [primary_text]
+    required_author_keys: ["德康德"]
+    forbidden_claims: ["把“形而上学知识不能是经验的”当作形式化的定义"]
+  reference_answer: "这是第一节“形而上学的源泉”中论证形而上学知识的原理不来自经验，属于对知识源泉的说明，不是形式定义。"
+  human_notes: 人工标注：blk_d129c04a8549fc89 位于“第一节 形而上学的源泉”，以“形而上学知识这一概念本身就说明它不能是经验的”引出源泉问题。

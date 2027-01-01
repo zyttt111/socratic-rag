@@ -39,4 +39,5 @@
     source_roles: [primary_text]
     required_author_keys: [plato]
     forbidden_claims: ["把译者注当作正文原文"]
+  reference_answer: "正文“shadows of the images”带脚注 2（“Compare the image of the cave with the divided line.”，translator_note）；回答应引正文 Span 并说明注释是译者注角色。"
   human_notes: 人工标注：blk_d9a92764d4daee03 带脚注 2 的 noteref；回答应引用正文 Span 并说明注释（translator_note）角色，不能把注释混同正文。

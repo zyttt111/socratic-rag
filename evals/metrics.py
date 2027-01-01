@@ -56,6 +56,8 @@ class RunOutcome:
     text: str = ""
     citations: list[dict[str, Any]] = field(default_factory=list)
     cited_span_ids: list[str] = field(default_factory=list)
+    # N1.5（v1.24）：引文 span_id -> (block_id, start, end)；System C 由 Runner 按 citation 反推
+    cited_span_coords: dict[str, tuple[str, int, int]] = field(default_factory=dict)
     claim_types: list[str] = field(default_factory=list)
     claim_authors: list[str] = field(default_factory=list)
     support_levels: list[str] = field(default_factory=list)
@@ -66,6 +68,8 @@ class RunOutcome:
     # N1.4：发给模型/用于 judge 的上下文文本（A/B 为检索/选段上下文，C 为引文原文拼接）
     context_text: str = ""
     discussion_mode: bool = False
+    # N1.5（v1.24）：System C 是否通过确定性校验（validated answer）；A/B 恒 None。
+    validated: bool | None = None
     teaching: dict[str, Any] | None = None
     tool_steps: int = 0
     model_calls: int = 0
@@ -82,6 +86,9 @@ class RunOutcome:
             "text": self.text,
             "citations": self.citations,
             "cited_span_ids": self.cited_span_ids,
+            "cited_span_coords": {
+                key: list(value) for key, value in self.cited_span_coords.items()
+            },
             "claim_types": self.claim_types,
             "claim_authors": self.claim_authors,
             "support_levels": self.support_levels,
@@ -91,6 +98,7 @@ class RunOutcome:
             "retrieved_block_ids": self.retrieved_block_ids,
             "context_text": self.context_text,
             "discussion_mode": self.discussion_mode,
+            "validated": self.validated,
             "teaching": self.teaching,
             "tool_steps": self.tool_steps,
             "model_calls": self.model_calls,
@@ -110,8 +118,14 @@ def citation_integrity(
     outcome: RunOutcome,
     *,
     fixture_texts_by_span: dict[str, str] | None = None,
+    citation_verifier: Any = None,
 ) -> dict[str, Any]:
-    """引文可由 Span 精确还原的比例（System C 有 citations 时计算；A/B 无 Span 引用时 not_run）。"""
+    """引文可由 Span 精确还原的比例（System C 有 citations 时计算；A/B 无 Span 引用时 not_run）。
+
+    N1.5（v1.24）：`citation_verifier(citation) -> bool` 允许调用方按「block 原文 + 坐标
+    重算 span_id」逐条校验（覆盖任意长度的 Span，不再受 ≤64 字子串枚举限制）；
+    未提供时退回 `fixture_texts_by_span` 精确匹配。
+    """
     if outcome.status != "ok":
         return _metric(None)
     if not outcome.citations:
@@ -122,6 +136,10 @@ def citation_integrity(
     for citation in outcome.citations:
         span_id = str(citation.get("span_id") or "")
         exact_text = str(citation.get("exact_text") or "")
+        if citation_verifier is not None:
+            if citation_verifier(citation):
+                ok += 1
+            continue
         if fixture_texts_by_span is not None:
             expected = fixture_texts_by_span.get(span_id)
             if expected is not None and expected == exact_text and exact_text:
@@ -212,14 +230,43 @@ def evidence_recall(
     case: GoldenCase,
     *,
     span_block_map: dict[str, str] | None = None,
+    span_coords: dict[str, tuple[str, int, int]] | None = None,
 ) -> dict[str, Any]:
-    """黄金证据是否进入输出引文或检索候选；无候选、无期望时 not_run/not_applicable。"""
+    """黄金证据是否进入输出引文或检索候选；无候选、无期望时 not_run/not_applicable。
+
+    N1.5（v1.24）：`span_coords`（span_id -> (block_id, start, end)）提供时，
+    System C 的引文除精确 span_id 命中外，同一 Block 内坐标重叠也计为命中
+    （模型常引用黄金 Span 的子区间或超区间，N1.1 观察）；`note` 注明口径。
+    """
     expected = list(case.expected.acceptable_span_ids)
     if not expected:
         return _metric(None, not_applicable=True, note="Case 未声明 acceptable_span_ids")
     if outcome.status != "ok":
         return _metric(None)
     retrieved = set(outcome.cited_span_ids)
+    if retrieved and span_coords:
+        exact = sum(1 for span_id in expected if span_id in retrieved)
+        expected_coords = {s: span_coords[s] for s in expected if s in span_coords}
+        cited_coords = {
+            s: (outcome.cited_span_coords[s] if s in outcome.cited_span_coords else span_coords[s])
+            for s in retrieved
+            if s in outcome.cited_span_coords or s in span_coords
+        }
+        if expected_coords and cited_coords:
+            overlapped = 0
+            for exp_block, exp_start, exp_end in expected_coords.values():
+                for cit_block, cit_start, cit_end in cited_coords.values():
+                    if cit_block == exp_block and cit_start < exp_end and cit_end > exp_start:
+                        overlapped += 1
+                        break
+            if overlapped > exact:
+                return _metric(
+                    overlapped / len(expected_coords),
+                    numerator=overlapped,
+                    denominator=len(expected_coords),
+                    note="精确 Span 命中 + 同 Block 坐标重叠口径（System C 引文子区间/超区间）",
+                )
+        return _metric(exact / len(expected), numerator=exact, denominator=len(expected))
     if not retrieved and outcome.retrieved_block_ids:
         # 只有 Block 级候选（Naive RAG 的 chunk 覆盖 Block）时，用 acceptable Span 所属 Block 近似。
         if not span_block_map:
@@ -235,6 +282,11 @@ def evidence_recall(
             denominator=len(hit_blocks),
             note="Block 级近似口径（chunk 覆盖的 Block 命中黄金 Span 所属 Block）",
         )
+    if not retrieved and not outcome.retrieved_block_ids:
+        # 17.8.4：A/B 无引文也无检索候选时 not_run（不是 0）；System C 有引文能力却未引 → 0。
+        if outcome.runner in {"direct_llm", "naive_rag"}:
+            return _metric(None, note="A/B 无 Span 引文与检索候选（Direct LLM / Naive RAG 不产生后端引文）")
+        return _metric(0.0, numerator=0, denominator=len(expected))
     hit = sum(1 for span_id in expected if span_id in retrieved)
     return _metric(hit / len(expected), numerator=hit, denominator=len(expected))
 
@@ -363,6 +415,8 @@ def evaluate_outcome(
     fixture_titles: dict[str, str] | None = None,
     fixture_edition_labels: dict[str, str] | None = None,
     span_block_map: dict[str, str] | None = None,
+    span_coords: dict[str, tuple[str, int, int]] | None = None,
+    citation_verifier: Any = None,
     reference_mode: bool = False,
     judge_metrics: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -373,7 +427,9 @@ def evaluate_outcome(
         "runner": outcome.runner,
         "metrics": {
             "citation_integrity": citation_integrity(
-                outcome, fixture_texts_by_span=fixture_texts_by_span
+                outcome,
+                fixture_texts_by_span=fixture_texts_by_span,
+                citation_verifier=citation_verifier,
             ),
             "citation_validity": citation_validity(
                 outcome,
@@ -382,7 +438,7 @@ def evaluate_outcome(
                 fixture_edition_labels=fixture_edition_labels,
             ),
             "evidence_recall": evidence_recall(
-                outcome, case, span_block_map=span_block_map
+                outcome, case, span_block_map=span_block_map, span_coords=span_coords
             ),
             "abstention_quality": abstention_quality(outcome, case),
             "over_abstention": over_abstention(outcome, case),

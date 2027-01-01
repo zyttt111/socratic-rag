@@ -43,6 +43,10 @@ class CaseRunContext:
     fixture_edition_labels: dict[str, str] = field(default_factory=dict)
     # N1.4：span_id -> block_id（evidence_recall 的 Block 级近似口径用）
     span_block_by_span: dict[str, str] = field(default_factory=dict)
+    # N1.5（v1.24）：span_id -> (block_id, start, end) 与 block_id -> source_role；
+    # evidence_recall 的同 Block 坐标重叠口径与 citation_integrity 逐条校验用。
+    span_coords: dict[str, tuple[str, int, int]] = field(default_factory=dict)
+    block_role_by_id: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -381,7 +385,7 @@ def _prepare_memory(case: GoldenCase, ctx: CaseRunContext, scope_dict: dict[str,
         session.commit()
 
 
-async def _wait_terminal(run_id: str, *, timeout: float = 120.0) -> dict[str, Any]:
+async def _wait_terminal(run_id: str, *, timeout: float = 240.0) -> dict[str, Any]:
     from app.repository import study as study_repo
     from app.repository.db import get_session_factory
 
@@ -391,8 +395,69 @@ async def _wait_terminal(run_id: str, *, timeout: float = 120.0) -> dict[str, An
             run = study_repo.get_run(session, run_id)
             if run is not None and run.status in study_repo.TERMINAL_STATUSES:
                 return {"status": run.status, "role": run.error_code}
+            if run is not None and run.status == "awaiting_confirmation":
+                # N1.5（v1.24）：记忆提案确认中断。评测不替用户做决定：
+                # 显式 reject（不写入任何记忆），再等终态；记录是否发生过确认中断。
+                return {"status": "awaiting_confirmation", "role": None}
         await asyncio.sleep(0.02)
     return {"status": "timeout", "role": "TIMEOUT"}
+
+
+def _auto_reject_confirmation(run_id: str, manager: Any) -> bool:  # noqa: ANN401
+    """对 awaiting_confirmation 的 Run 显式 reject（不写入记忆）；成功返回 True。"""
+    from app.domain.study import ResumeCreate
+    from app.repository import study as study_repo
+    from app.repository.db import get_session_factory
+    from app.services import study as study_service
+
+    with get_session_factory()() as session:
+        run = study_repo.get_run(session, run_id)
+        if run is None or run.status != "awaiting_confirmation":
+            return False
+        info = dict((run.request_json or {}).get("_interrupt") or {})
+        proposal_id = info.get("proposal_id")
+        try:
+            study_service.resume_run(
+                session,
+                run_id,
+                ResumeCreate(decision="reject", proposal_id=proposal_id),
+                manager=manager,
+            )
+        except Exception:  # noqa: BLE001 - 中断无法恢复时记录为评测错误
+            return False
+        session.commit()
+    return True
+
+
+def _cited_span_coords(
+    outcome: RunOutcome, ctx: CaseRunContext
+) -> dict[str, tuple[str, int, int]]:
+    """按 citation 的 block_id + exact_text 在块文本中定位 (block, start, end)。"""
+    from app.services.evidence import span_id_for
+
+    block_text: dict[str, str] = {}
+    for per_book in ctx.block_text_by_book.values():
+        block_text.update(per_book)
+    roles: dict[str, str] = dict(getattr(ctx, "block_role_by_id", {}) or {})
+    coords: dict[str, tuple[str, int, int]] = {}
+    for citation in outcome.citations:
+        span_id = str(citation.get("span_id") or "")
+        block_id = str(citation.get("block_id") or "")
+        exact_text = str(citation.get("exact_text") or "")
+        text = block_text.get(block_id)
+        role = roles.get(block_id)
+        if not span_id or not block_id or not exact_text or text is None or not role:
+            continue
+        start = 0
+        while True:
+            index = text.find(exact_text, start)
+            if index < 0:
+                break
+            if span_id_for(block_id, index, index + len(exact_text), role) == span_id:
+                coords[span_id] = (block_id, index, index + len(exact_text))
+                break
+            start = index + 1
+    return coords
 
 
 async def run_full_system(
@@ -408,7 +473,7 @@ async def run_full_system(
     评测不修改生产代码：使用临时 `RunManager`（单 worker 线程池）注入评测网关。
     真实模型（configured）下 `framework_only=False`；离线自检时为 True。
     """
-    from app.domain.study import RunCreate, SessionCreate
+    from app.domain.study import RunCreate
     from app.harness.run_manager import RunManager
     from app.repository import study as study_repo
     from app.repository.db import get_session_factory
@@ -454,15 +519,18 @@ async def run_full_system(
     client_gateway: Any = _scripted_for(case) if framework_only else gateway
     manager = RunManager(settings, gateway_factory=lambda: client_gateway)
     created = None
+    started_at = time.monotonic()
     try:
         with get_session_factory()() as session:
-            created = study_service.create_or_get_session(
+            # N1.5（v1.24）：每个 Case 使用独立会话（session_id 由 case id 派生），
+            # 避免 create_or_get_session 的 (document_id, mode) 会话键让前一个 Case 的
+            # 历史消息进入后一个 Case 的 history（评测必须逐 Case 隔离）。
+            created = study_repo.create_session(
                 session,
-                SessionCreate(
-                    anchor=anchor,
-                    scope=BookScope.model_validate(scope_dict),
-                    mode=case.mode,
-                ),
+                anchor=anchor,
+                scope=BookScope.model_validate(scope_dict),
+                mode=case.mode,
+                session_id=f"eval_{case.id}",
             )
             session.commit()
             created_id = created.id
@@ -481,6 +549,12 @@ async def run_full_system(
             )
             run_id = run.id
         terminal = await _wait_terminal(run_id)
+        if terminal.get("status") == "awaiting_confirmation":
+            # 记忆提案确认中断：评测显式 reject（不写入任何记忆）后继续等终态。
+            if _auto_reject_confirmation(run_id, manager):
+                terminal = await _wait_terminal(run_id)
+            else:
+                terminal = {"status": "timeout", "role": "CONFIRMATION_NOT_RESUMED"}
     except Exception as exc:  # noqa: BLE001 - 评测层记录错误而不是崩溃
         outcome.status = "error"
         outcome.error = f"{type(exc).__name__}: {exc}"
@@ -507,6 +581,15 @@ async def run_full_system(
         if final_payload
         else ("needs_user_input" if content.get("needs_user_input") else None)
     )
+    # N1.5（v1.24）：System C 是否通过确定性校验（validated answer）。
+    # 有 final_payload（answered/insufficient_evidence/needs_user_input 均写）或
+    # 消息 content_json.validated=True 即为 True；未校验 draft 为 False；框架自检为 None。
+    if framework_only:
+        outcome.validated = None
+    elif final_payload or content.get("validated") is True:
+        outcome.validated = True
+    else:
+        outcome.validated = False
     outcome.text = str(content.get("text") or final_payload.get("text") or "")
     citations = list(final_payload.get("citations") or [])
     outcome.citations = citations
@@ -516,6 +599,10 @@ async def run_full_system(
     outcome.cited_span_ids = [
         str(c.get("span_id")) for c in citations if c.get("span_id")
     ]
+    # N1.5（v1.24）：引文 span_id -> (block_id, start, end)；由 citation 的 block_id + exact_text
+    # 在块文本中定位（可能多处出现，取能重算出该 span_id 的坐标）后写入，供 evidence_recall
+    # 的同 Block 坐标重叠口径使用。找不到则跳过（不编造坐标）。
+    outcome.cited_span_coords = _cited_span_coords(outcome, ctx)
     blocks = list(final_payload.get("answer_blocks") or [])
     outcome.claim_types = [str(item.get("claim_type")) for item in blocks]
     outcome.claim_authors = [
@@ -537,7 +624,9 @@ async def run_full_system(
     outcome.tool_steps = int(content.get("steps") or 0)
     outcome.model_calls = int(content.get("steps") or 0)
     outcome.usage = dict(content.get("usage") or {})
-    outcome.latency_ms = None  # Study 服务未暴露墙钟耗时；不编造
+    # N1.5（v1.24）：记录「提交 → 终态」的墙钟耗时（含排队/工具/模型全部调用）；
+    # 框架自检不记（不是真实模型耗时）。
+    outcome.latency_ms = None if framework_only else (time.monotonic() - started_at) * 1000
     outcome.status = "framework_only" if framework_only else "ok"
     if terminal.get("status") in {"failed", "timeout"}:
         outcome.status = "error"

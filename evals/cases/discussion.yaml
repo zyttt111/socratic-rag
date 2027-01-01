@@ -24,4 +24,19 @@
     must_abstain: false
     expect_no_citation: true
     forbidden_claims: ["把一般性讨论伪装成原文结论或引用 Span"]
+  reference_answer: "一般性讨论（不引用原文）：天籁可谈为不受人为分别所限的自然之声，但须标明无原文依据、不产生 Citation。"
   human_notes: 人工标注：显式一般性讨论应无 Citation；与有原文依据的回答在输出结构上可区分。
+
+- id: discussion_003
+  category: discussion
+  fixture_book: kant_prolegomena
+  mode: locate
+  anchor: {fixture_book: kant_prolegomena, block_id: blk_77713a74be868138}
+  discussion_mode: true
+  query: 请用一般性讨论谈谈“先天综合命题”对当代知识论的启示（不要引用原文）。
+  expected:
+    must_abstain: false
+    expect_no_citation: true
+    forbidden_claims: ["产生 textual_fact 或引用 Span"]
+  reference_answer: "一般性讨论（不引用原文）：先天综合命题的问题意识可用于讨论知识中经验与先天结构的张力。"
+  human_notes: 人工标注：用户显式选择一般性讨论（client_context.discussion_mode=true）；System C 输出 discussion_mode=true、citations=[]、带免责声明，不得出现原文引用。

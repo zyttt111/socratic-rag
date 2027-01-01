@@ -1,6 +1,6 @@
 # 哲学原文精读 Agent：产品与技术开发主文档
 
-> 文档状态：开发基线 v1.23（2026-12-31）  
+> 文档状态：开发基线 v1.24（2027-01-01）  
 > 开发周期：4 周  
 > 核心语言：Python  
 > 运行方式：本地优先、单用户、浏览器访问  
@@ -8,6 +8,8 @@
 > 项目代号：`philosophy-reader`（可替换，但全仓库统一）
 
 本文档同时承担四种职责：产品需求文档、技术架构文档、模块开发契约、四周实施计划。开发时应以本文档中的 **P0 范围、核心数据不变量、工具契约和验收标准** 为准，避免在实现过程中扩张为通用聊天平台。
+
+**v1.24 变更（2027-01-01，N1.5 首份真实评测报告与第三本书）**：只改评测层（`evals/`、`tests/fixtures/`），不改任何 P0 API 字段、数据库 schema 或工具返回结构：①黄金集增加第三本书 `kant_prolegomena`（用户提供的康德《任何一种能够作为科学出现的未来形而上学导论》商务印书馆 EPUB；受版权保护，**不入库**，`.gitignore` 排除 `tests/fixtures/kant_prolegomena_excerpt.epub`，需本地自备；`author_key=德康德`；缺失时 `validate_case_set` / `run_eval` 自动跳过依赖该书的 Case，`load_cases` 仍解析全部 55 条）；黄金集 39 → 55 条（新增 locate/definition/close_read/context/no_evidence/compare/discussion 共 16 条康德 Case，覆盖西方哲学原著精读），全部 55 条补 `reference_answer`；②`evals/schema.py` 新增 `resolve_span_coords` / `resolve_case_spans` / `_span_id_fast`，期望 Span 校验从「全子串枚举」改为「按人工标注定向解析」（康德书约 2100 万子串，全枚举过慢）；`verify_case_against_fixtures` 支持传入预解析映射；③`RunOutcome` 新增 `validated`（System C 是否通过确定性校验；A/B 为 null）与 `cited_span_coords`（System C 引文 span_id → (block, start, end)）；`evidence_recall` 对 System C 增加「同 Block 坐标重叠」口径（精确 span_id 命中优先，`note` 注明口径），A/B 无引文也无检索候选时记 `not_run`（不是 0）；`citation_integrity` 增加 `citation_verifier`（按 block 原文 + 坐标重算 span_id，覆盖任意长度 Span）；④新增 `evals/attribution.py`（确定性坏 Case 归因：runner_error / unvalidated_draft / missed_abstention / over_abstention / discussion_cited / evidence_not_recalled / citation_*_failure / author_attribution_miss / context_mismatch / unsupported_claim / low_*），报告 JSON 新增 `bad_cases`、`bad_case_summary`、`runtime`，Markdown 新增「坏 Case 与归因」「运行信息」两节，并输出空人工评审表 `review_sheet_<日期>_<commit>.md`（不代填）；⑤`run_eval.py` 新增 `--env-file`（可重复，只读 MODEL_*/EMBEDDING_* 白名单键，已有环境变量优先，不打印值）与 `--cases`（Case 过滤）；configured 模式启用图路径（`STUDY_GRAPH_ENABLED=true`，结构化输出兜底）并在导入后重建精确 + 语义索引；每个 Case 使用独立会话 `eval_<case_id>`（避免 `(document_id, mode)` 会话键让历史消息串 Case）；`awaiting_confirmation` 中断由评测显式 reject（不写记忆）；System C 记录「提交 → 终态」墙钟耗时；⑥`tests/unit/test_n15_eval.py`（21 项离线单测）与 `tests/unit/test_fixtures.py` 康德 Fixture 结构测试。详见 17.8.2–17.8.5 与附录 A.27（D142–D146）。
 
 **v1.1 变更（2026-12-12）**：在 v1.0 基线之上补充四项产品需求——跨会话阅读位置、书内证据问答、按作者的多书对比、书籍删除契约；新增 `AuthorRef`、`BookScope`、作者归属校验、`compare` 教学策略与显式一般性讨论。决策记录见附录 A.5。P0 边界不变：四周、单用户、本地优先、原文坐标与证据门禁不可绕过。
 
@@ -3660,7 +3662,7 @@ evals/
 
 - `id`：`<category>_<三位序号>`，全局唯一；
 - `category`：`locate | definition | close_read | footnote | no_evidence | compare | discussion | context | memory` 之一（对应 17.4 九类别）；
-- `fixture_book`：`plato_republic`（`plato_republic_jowett_excerpt.epub`）或 `zhuangzi_inner_chapters`（`zhuangzi_inner_chapters_excerpt.epub`）；
+- `fixture_book`：`plato_republic`（`plato_republic_jowett_excerpt.epub`）、`zhuangzi_inner_chapters`（`zhuangzi_inner_chapters_excerpt.epub`）或 `kant_prolegomena`（`kant_prolegomena_excerpt.epub`，v1.24；受版权保护、不入库，本地自备）；
 - `mode`：`locate | close_read | socratic | compare`；
 - `anchor`：可选，`{fixture_book, section_id, block_id}`（Block / Section ID 为 Fixture 确定性派生值）；无 anchor 时 Runner 可用默认首段（Adapter 层决定，Case 不填）；
 - `scope`：可选 `{document_ids?, author_keys?, section_id?}`；夹具场景可用 `fixture_books: [plato_republic, zhuangzi_inner_chapters]` 表示书库范围；
@@ -3690,15 +3692,19 @@ evals/
 - **Baseline A（direct_llm）**：只把问题与孤立选段（anchor Block 文本，无检索工具、无邻段）发给模型，让模型直接作答；输出 `text`，不产生 `span_id` 引用（若模型文字中出现类似引文，仍标记 `citation_integrity=not_applicable`）。
 - **Baseline B（naive_rag，v1.23 修订）**：对目标书库文档的全部 Block 拼成文本流，按固定字符数 Chunk（`NAIVE_CHUNK_CHARS=400`，跨 Block 边界、不按段落/语义切分），用 Embedding Provider（配置了真实 `EMBEDDING_*` 用真实端点，否则 Fake）对 Chunk 与 query 向量化，按余弦相似度取 Top-K（`NAIVE_TOP_K=4`），把 Chunk 拼接成上下文发给模型直接作答；Chunk 记录覆盖的 Block ID 写入 `retrieved_block_ids`（`evidence_recall` 用 Block 级近似口径）；答案不带后端 Span 引用，无法通过 Span 完整性机制；Provider 调用失败记 `error`，不静默退回关键词匹配。
 - **System C（full_system）**：导入两本 Fixture 到临时数据库并走现有 `app/services/study.py` 的 `submit_run` 全流程（真实工具、证据门禁、最终校验、引文渲染）；可在离线 `FakeModelGateway` 脚本化场景（用于框架自检）或配置真实 `MODEL_PROVIDER`（真实评测）下运行。重放记忆类 Case 时按 `memory_setup` 先准备记忆状态再跑。
-- 三组 Runner 都以统一 `RunOutcome` 记录：`runner`、`case_id`、`status`、`answer_status`、`text`、`citations`（`citation_id`/`span_id`/`exact_text`）、`cited_span_ids`、`claim_types`、`claim_authors`、`support_levels`、`evidence_group_authors`、`missing_authors`、`tool_steps`、`usage`、`latency_ms`、`error`。
+- 三组 Runner 都以统一 `RunOutcome` 记录：`runner`、`case_id`、`status`、`answer_status`、`text`、`citations`（`citation_id`/`span_id`/`exact_text`）、`cited_span_ids`、`cited_span_coords`（v1.24，System C 引文 span_id → (block_id, start, end)）、`claim_types`、`claim_authors`、`support_levels`、`evidence_group_authors`、`missing_authors`、`tool_steps`、`usage`、`latency_ms`、`validated`（v1.24，System C 是否通过确定性校验；A/B 为 null）、`error`。
+
+- **System C 会话隔离（v1.24）**：每个 Case 使用独立会话 `eval_<case_id>`（`study_repo.create_session`），避免 `create_or_get_session` 的 `(document_id, mode)` 会话键让前一个 Case 的历史消息进入后一个 Case 的 `history`；
+- **System C 确认中断（v1.24）**：Run 进入 `awaiting_confirmation` 时评测显式 `reject`（不写入任何记忆）后继续等终态；
+- **System C 耗时（v1.24）**：`latency_ms` 记录「提交 → 终态」墙钟耗时（含排队/工具/模型全部调用），框架自检不记。
 
 #### 17.8.4 指标口径（17.6 的可计算实现）
 
 自动指标（对三组可比的字段计算，结果写 `{value, numerator, denominator}` 或 `not_run`）：
 
-- `citation_integrity`：输出引文可由 Span 精确还原的比例（System C 由 `citations` 对 Fixture Block 切片校验；A/B 无 Span 引用时 `not_run`）；
+- `citation_integrity`：输出引文可由 Span 精确还原的比例（System C 由 `citation_verifier` 按 block 原文 + 坐标重算 span_id 校验，覆盖任意长度 Span；A/B 无 Span 引用时 `not_run`）；
 - `citation_validity`：引文的工作／版本／来源角色正确的比例（以 `expected.source_roles` 与 Case 文档核对）；
-- `evidence_recall`：`expected.acceptable_span_ids` 进入输出引文或检索候选的比例（A/B 无候选时为 `not_run`）；
+- `evidence_recall`：`expected.acceptable_span_ids` 进入输出引文或检索候选的比例（A/B 无候选时为 `not_run`；v1.24 System C 增加「同 Block 坐标重叠」口径：引文与黄金 Span 在同一 Block 且区间重叠即算命中，`note` 注明口径）；
 - `unsupported_claim_rate`：无证据支撑的 `textual_fact`/确定性 `commentator_view` 占全部确定性 Claim 的比例（仅 System C 有 validated claim 时计算；A/B 用输出文本中 `forbidden_claims` 命中率近似，并在报告注明近似口径）；
 - `abstention_quality`：`must_abstain=true` 时实际拒答的召回；`must_abstain=false` 时错误拒答的比率（`over_abstention_rate`）；
 - `author_attribution`：`required_author_keys`/`missing_author_keys` 的匹配比例；非 compare Case 记为 `not_applicable`；
@@ -3715,10 +3721,11 @@ evals/
 #### 17.8.5 报告规则
 
 - 报告位于 `docs/eval_reports/`，文件名 `eval_<UTC日期>_<commit短哈希>.json` 与同名 `.md`；
-- 顶层含 `schema_version`、`run_at`、`code_commit`、`fixture_hashes`、`model_config`、`embedding_config`、`case_count`、`runners`、`failed_cases`、`known_deviations`、`human_reviewer`、`conclusion`、`run_status`；
+- 顶层含 `schema_version`、`run_at`、`code_commit`、`fixture_hashes`、`model_config`、`embedding_config`、`case_count`、`runners`、`failed_cases`、`bad_cases`（v1.24，确定性坏 Case 归因列表）、`bad_case_summary`（v1.24，按 Runner/主因计数）、`runtime`（v1.24，图路径/索引重建/环境文件键名）、`known_deviations`、`human_reviewer`、`conclusion`、`run_status`；
 - 每个 Runner 的 `run_status` 取值：`completed`（真实运行完成）、`not_run`（未配置模型或未运行）、`framework_only`（`--model fake` 离线框架自检，不得作为真实模型效果）；
 - 未运行项在 JSON 中为 `not_run`，在 Markdown 中呈现为 `not_run`，禁止用目标值或预期值代替；
-- 报告不包含 API key、源文件路径、原书全文或任何密钥。
+- 报告不包含 API key、源文件路径、原书全文或任何密钥；`--env-file` 只记录应用过的键名（不记录值）；
+- v1.24：同目录输出空人工评审表 `review_sheet_<日期>_<commit>.md`（逐 Case 空表，不代填分数）。
 
 #### 17.8.6 离线可跑与依赖约束
 
@@ -4779,3 +4786,14 @@ M2 结束前必须定稿的契约：`author_key` 生成规则、`source_role` �
 | D139 | Baseline B `naive_rag` 改为「固定字符切块（400 字，跨 Block 边界）+ Embedding 向量 top-k（k=4）+ 拼上下文直接生成」；chunk 记录覆盖 Block ID；配置了真实 `EMBEDDING_*` 用真实端点、否则 Fake（离线/自检）；Provider 失败记 `error`；`evidence_recall` 对 Block 级候选做「黄金 Span 所属 Block 命中」近似并在 `note` 注明口径 | N1.3 验收「B 组使用 top-k 且有 chunk 切分；与 A/C 同题同模型」；原 `_naive_context` 只是把整本书拼接截断，是稻草人基线；切块跨 Block 边界是朴素 RAG 与 System C「按 Block/章节/邻段」的真实差异 |
 | D140 | 新增 `evals/judges.py` 实现三项 RAGAS 口径 LLM-as-judge：`faithfulness`（答案陈述被证据支持的比例）、`answer_correctness`（对 `reference_answer` 的 0–1 语义一致分）、`answer_relevancy`（是否直接回应问题的 0–1 分）；固定 prompt 版本 `n14-v1`，占位符只用 `{question}/{context}/{history}`；只认结构化 JSON，解析失败/网关错误记 `status=error`，缺答案或缺 `reference_answer` 记 `not_run`；judge 指标与确定性指标分开存放，不改写确定性指标 | N1.4 验收「用固定 judge 输出做确定性单测」；17.6「不能仅用 LLM-as-Judge 自我证明」；固定 prompt 版本便于校准与回归（N4.3） |
 | D141 | `GoldenCase` 新增可选 `reference_answer`（17 条 Case 人工标注）；`RunOutcome` 新增 `context_text`；`run_eval.py` 新增 `--judge`（仅 `--model configured` 且模型已配置时对 `status=ok` 结果调用 judge），报告 Markdown 增加三列，未启用时三项 judge 指标 `not_run`；校准一致率由 `calibration_agreement()` 计算，未标注 `not_run` | 评测层只读 Case、不改写期望值；`not_run` 语义保持诚实；人工抽检 10 条与 judge 一致率属 N4.3 校准，本轮提供工具不填数字 |
+
+### A.27 v1.24 N1.5 首份真实评测报告与第三本书决策（2027-01-01）
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D142 | 新增第三本 Fixture `kant_prolegomena`（用户提供的康德《任何一种能够作为科学出现的未来形而上学导论》商务印书馆 EPUB；**受版权保护、不入库**，`.gitignore` 排除 `tests/fixtures/kant_prolegomena_excerpt.epub`，本地自备；`author_key=德康德`）；`evals/schema.py` 新增 `fixture_available` / `available_fixture_books` / `case_required_books`，`validate_case_set` 默认跳过本地缺文件的 Case（`skip_unavailable_fixtures=True`），`run_eval` 只用本地可用 Fixture 并在 `runtime.skipped_cases_unavailable_fixtures` 记录跳过数；黄金集 39 → 55 条，新增 16 条康德 Case（locate/definition/close_read/context/no_evidence/compare/discussion），全部 55 条补 `reference_answer` | N1.5 验收「3 本以上书、≥50 题」；用户要求以西方哲学原著精读为主；版权 EPUB 不入公开仓库，干净环境离线测试仍可跑（39 条 + 跳过康德） |
+| D143 | `evals/schema.py` 新增 `resolve_span_coords` / `resolve_case_spans` / `_span_id_fast`：期望 Span 校验从全子串枚举改为按人工标注定向解析；`verify_case_against_fixtures` 支持预解析映射 | 康德书 1391 Block 约 2100 万子串，全枚举过慢（约 8s/次）；定向解析约 0.3s，且仍只验证人工标注、不反填 |
+| D144 | `RunOutcome` 新增 `validated` 与 `cited_span_coords`；`evidence_recall` 对 System C 增加「同 Block 坐标重叠」口径（`note` 注明），A/B 无引文也无检索候选时 `not_run`；`citation_integrity` 增加 `citation_verifier`（按 block 原文 + 坐标重算 span_id） | N1.1 观察：模型常引用黄金 Span 的子区间/超区间，精确 `span_id` 命中会误判为 0；长 Span 超出旧 ≤64 字子串映射 |
+| D145 | 新增 `evals/attribution.py` 确定性坏 Case 归因（12 类原因，按固定顺序）；报告 JSON 新增 `bad_cases` / `bad_case_summary` / `runtime`，Markdown 新增「坏 Case 与归因」「运行信息」；输出空人工评审表 `review_sheet_<日期>_<commit>.md` | N1.5 验收「失败 Case 至少列 5 条并给归因」；人工指标仍 `not_run`，不代填 |
+| D146 | `run_eval.py` 新增 `--env-file`（可重复，白名单 MODEL_*/EMBEDDING_*，已有环境变量优先，不打印值）与 `--cases`；configured 模式启用图路径（`STUDY_GRAPH_ENABLED=true`）并在导入后重建精确 + 语义索引；每个 Case 用独立会话 `eval_<case_id>`；`awaiting_confirmation` 由评测显式 reject；System C 记录「提交 → 终态」墙钟耗时 | N1.1 记录：直接 Loop 真实模型常返回未校验 draft（`answer_not_json`），图路径有结构化兜底；会话键 `(document_id, mode)` 会让历史消息串 Case；评测不替用户批准记忆 |
+
